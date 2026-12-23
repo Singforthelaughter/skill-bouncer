@@ -27,7 +27,7 @@ Gate for incoming agent skills. Works in any agent that can read files and run a
 1. Fetch to scratch. Note the source URL and how the user found it.
 2. Run the scanner from this skill's folder:
    `python scripts/bouncer.py <candidate> --installed <your skills dir>`
-   Exit code 0 means no medium or high findings, 1 means review, 2 means reject.
+   Exit code 0 means no medium or high findings, 1 means review, 2 means reject. Exit 3 means bad usage or not a folder or zip.
 3. Read every file in the candidate, even when the scan is clean. The scan misses what it has no rule for. Start with `SKILL.md`, then every script.
 4. Answer the five questions in `references/threat-model.md` (provenance, run-on-install, hidden code, reach, overlap).
 5. Write the verdict with `references/verdict-template.md`. Quote file and line for every finding.
