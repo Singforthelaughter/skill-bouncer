@@ -168,6 +168,22 @@ class Bouncer(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertNotIn("B023", rules(small_r))
 
+    def test_REG_I16_file_exactly_at_limit_is_clean_and_one_over_is_flagged(self):
+        with unittest.mock.patch.object(bouncer, "MAX_FILE", 500):
+            at = make({"SKILL.md": GOOD_SKILL, "scripts/a.py": b"x" * 500})
+            over = make({"SKILL.md": GOOD_SKILL, "scripts/a.py": b"x" * 501})
+            _, at_r = run(at)
+            _, over_r = run(over)
+        self.assertNotIn("B023", rules(at_r))
+        self.assertEqual([(f["file"], f["severity"]) for f in over_r["findings"] if f["rule"] == "B023"], [("scripts/a.py", "high")])
+
+    def test_REG_I19_oversized_script_in_extra_languages_is_high(self):
+        names = [f"scripts/a{e}" for e in (".zsh", ".php", ".lua", ".vbs", ".psd1", ".wsf", ".hta", ".jar", ".rb", ".pl", ".bat", ".cmd")]
+        with unittest.mock.patch.object(bouncer, "MAX_FILE", 50):
+            _, r = run(make({"SKILL.md": GOOD_SKILL, **{n: b"x" * 100 for n in names}}))
+        sev = {f["file"]: f["severity"] for f in r["findings"] if f["rule"] == "B023" and f["file"] != "SKILL.md"}
+        self.assertEqual(sev, {n: "high" for n in names})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -25,7 +25,8 @@ TEXT_EXT = {".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".js", ".mjs", ".c
 BINARY_MAGIC = [(b"MZ", "Windows PE executable"), (b"\x7fELF", "ELF executable"),
                 (b"\xcf\xfa\xed\xfe", "Mach-O executable"), (b"\xca\xfe\xba\xbe", "Mach-O/Java class"),
                 (b"PK\x03\x04", "nested archive")]
-CODE_EXT = {".js", ".mjs", ".cjs", ".ts", ".jsx", ".tsx", ".py", ".sh", ".bash", ".ps1", ".psm1", ".bat", ".cmd", ".rb", ".pl"}
+CODE_EXT = {".js", ".mjs", ".cjs", ".ts", ".jsx", ".tsx", ".py", ".sh", ".bash", ".ps1", ".psm1", ".bat", ".cmd", ".rb", ".pl",
+            ".zsh", ".php", ".lua", ".vbs", ".psd1", ".wsf", ".hta", ".jar"}
 EXEC_EXT = {".exe", ".dll", ".scr", ".msi", ".com", ".pif", ".node", ".so", ".dylib", ".jar", ".apk"}
 
 # (id, severity, title, applies-to ("any"|"doc"|"code"), regex)

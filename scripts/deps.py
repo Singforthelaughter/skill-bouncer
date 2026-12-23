@@ -13,7 +13,7 @@ Queries OSV.dev, the npm registry and PyPI. Every declared library goes to OSV b
 even without an exact version. The "Not checked against OSV" section lists what was skipped and why.
 A silent OSV is not proof: search the web for each library too.
 """
-import argparse, json, os, re, shutil, sys, tempfile, urllib.parse, zipfile
+import argparse, codecs, json, os, re, shutil, sys, tempfile, urllib.parse, zipfile
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -25,6 +25,7 @@ OSV_BATCH = "https://api.osv.dev/v1/querybatch"
 OSV_VULN = "https://api.osv.dev/v1/vulns/"
 OSV_CHUNK = 500
 OSV_MAX_PAGES = 100
+MAX_INCLUDES = 50
 SEV = {"low": 0, "medium": 1, "high": 2}
 SKIP_DIRS = {"node_modules", ".git", "__pycache__"}
 CODE_EXT = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".py"}
@@ -108,7 +109,13 @@ PY_BYPASS = re.compile(r"^(git\+|git://|git@|ssh://|github:|https?:|file:|\.{0,2
 
 
 def new_lock():
-    return {"all": set(), "top": {}, "resolved": [], "skipped": []}
+    return {"all": set(), "top": {}, "resolved": [], "skipped": [], "links": [], "mismatch": []}
+
+
+def url_package(resolved):
+    if not isinstance(resolved, str) or "/-/" not in resolved:
+        return None
+    return urllib.parse.unquote(urllib.parse.urlsplit(resolved).path.split("/-/")[0].lstrip("/"))
 
 
 def note_resolved(lock, name, meta, file):
@@ -126,7 +133,7 @@ def lock_version(meta):
     return None, version
 
 
-def parse_lock(text, file, lock):
+def parse_lock(text, file, lock, lockdir, real_root):
     try:
         data = json.loads(text)
     except ValueError as e:
@@ -136,14 +143,28 @@ def parse_lock(text, file, lock):
     packages = data.get("packages")
     if isinstance(packages, dict):
         for key, meta in packages.items():
-            if not key or not isinstance(meta, dict) or "node_modules/" not in key or not meta.get("version"):
+            if not key or not isinstance(meta, dict) or "node_modules/" not in key:
                 continue
             path_name = key.rsplit("node_modules/", 1)[1]
+            if meta.get("link") is True:
+                target = str(meta.get("resolved") or "")
+                outside = not target or not inside(os.path.realpath(os.path.join(lockdir, target)), real_root)
+                lock["links"].append({"name": path_name, "resolved": target, "outside": outside, "file": file})
+                continue
+            if not meta.get("version"):
+                continue
+            name = str(meta.get("name") or path_name)
             version = str(meta["version"])
-            lock["all"].add((str(meta.get("name") or path_name), version))
-            note_resolved(lock, str(meta.get("name") or path_name), meta, file)
-            if key == "node_modules/" + path_name:
-                lock["top"][path_name] = version
+            url_name = url_package(meta.get("resolved"))
+            if name != path_name or (url_name is not None and url_name != path_name):
+                lock["mismatch"].append({"name": path_name, "evidence": f"{key}: name {name}, resolved {meta.get('resolved') or 'none'}", "file": file})
+            note_resolved(lock, name, meta, file)
+            if NPM_EXACT.match(version):
+                lock["all"].add((name, version))
+                if key == "node_modules/" + path_name:
+                    lock["top"][path_name] = version
+            else:
+                lock["skipped"].append({"item": f"{name} {version}".strip(), "reason": f"{file}: lock entry version is not exact: not checked"})
         return
     stack = [(data.get("dependencies"), True)]
     while stack:
@@ -169,44 +190,47 @@ PER_REQ_OPTION = re.compile(r"\s+--[A-Za-z][\w-]*(?:[=\s]\S+)?")
 
 
 def logical_lines(text):
-    buf = ""
-    for raw in text.splitlines():
+    buf, start = "", 0
+    for n, raw in enumerate(text.splitlines(), 1):
         if raw.rstrip().endswith("\\"):
+            if not buf:
+                start = n
             buf += raw.rstrip()[:-1] + " "
             continue
-        yield buf + raw
+        yield (start if buf else n), buf + raw
         buf = ""
     if buf.strip():
-        yield buf
+        yield start, buf
 
 
 def parse_requirement(line, file, deps):
     line = line.split(" #")[0].strip()
     if not line or line.startswith("#"):
-        return
+        return True
     if OPTION_LINE.match(line):
         add_dep(deps, "PyPI", line, line, file, "index-option")
-        return
+        return True
     if line.startswith(("-e ", "--editable ")):
         line = line.split(None, 1)[1]
     elif line.startswith("-"):
-        return
+        return True
     if PY_BYPASS.match(line) or line.startswith("."):
         add_dep(deps, "PyPI", line, line, file)
-        return
+        return True
     line = line.split(";")[0].strip()
     line = PER_REQ_OPTION.sub("", line).strip()
     m = re.match(r"^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*(.*)$", line)
     if not m:
-        return
+        return False
     name, rest = m.group(1), m.group(2).strip()
     if rest.startswith("@"):
         add_dep(deps, "PyPI", name, rest[1:].strip(), file)
-        return
+        return True
     add_dep(deps, "PyPI", name, rest.replace(" ", ""), file)
+    return True
 
 
-def parse_pyproject(text, file, deps):
+def parse_pyproject(text, file, deps, bad):
     entries = []
     if sys.version_info >= (3, 11):
         import tomllib
@@ -222,7 +246,8 @@ def parse_pyproject(text, file, deps):
         for block in re.findall(r"dependencies\s*=\s*\[(.*?)\]", text, re.S):
             entries += re.findall(r"""["']([^"']+)["']""", block)
     for e in entries:
-        parse_requirement(str(e), file, deps)
+        if not parse_requirement(str(e), file, deps):
+            bad.append((file, "entry", str(e)))
 
 
 def list_files(root):
@@ -239,9 +264,21 @@ def list_files(root):
     return files, over
 
 
-def read_text(path):
+BOMS = (("utf-32", codecs.BOM_UTF32_LE), ("utf-32", codecs.BOM_UTF32_BE), ("utf-8-sig", codecs.BOM_UTF8),
+        ("utf-16", codecs.BOM_UTF16_LE), ("utf-16", codecs.BOM_UTF16_BE))
+
+
+def read_bytes(path):
     with open(path, "rb") as f:
-        return f.read().decode("utf-8", "replace")
+        return f.read()
+
+
+def decode(raw, strict):
+    errors = "strict" if strict else "replace"
+    for encoding, bom in BOMS:
+        if raw.startswith(bom):
+            return raw.decode(encoding, errors)
+    return raw.decode("utf-8", errors)
 
 
 JS_IMPORT = [
@@ -358,46 +395,65 @@ def inside(real, real_root):
 
 
 def gather(root):
-    deps, hooks, lock, manifests, used, skipped, unread = [], [], new_lock(), [], {}, [], []
+    deps, hooks, lock, manifests, used, skipped, unread, bad = [], [], new_lock(), [], {}, [], [], []
     real_root = os.path.realpath(root)
     done = set()
+    followed = 0
     files, over = list_files(root)
     if over:
         skipped.append({"item": f"files beyond the first {bouncer.MAX_FILES}", "reason": "too many files: not read"})
 
+    def note_unread(rel, reason, manifest, label):
+        skipped.append({"item": rel, "reason": reason})
+        unread.append({"file": rel, "reason": reason, "manifest": manifest, "label": label})
+
     def load(full, rel, is_manifest):
+        label = "Manifest" if is_manifest else "Code file"
         try:
             size = os.path.getsize(full)
             if size <= bouncer.MAX_FILE:
-                return read_text(full)
+                return decode(read_bytes(full), bool(is_manifest))
             reason = f"{size} bytes is over the {bouncer.MAX_FILE} byte read limit: not read"
         except OSError as e:
             reason = f"unreadable: {e.strerror or type(e).__name__}"
-        skipped.append({"item": rel, "reason": reason})
-        unread.append({"file": rel, "reason": reason, "manifest": is_manifest})
+        except UnicodeError:
+            reason = "not valid text in UTF-8, UTF-16 or UTF-32: not read"
+        note_unread(rel, reason, bool(is_manifest), label)
         return None
 
-    def read_requirements(full, rel):
-        real = os.path.realpath(full)
-        if real in done:
-            return
-        done.add(real)
-        text = load(full, rel, True)
-        if text is None:
-            return
-        manifests.append(rel)
-        for line in logical_lines(text):
-            parse_requirement(line, rel, deps)
-            m = INCLUDE.match(line.split(" #")[0].strip())
-            if m:
-                follow(full, m.group(1))
-
     def follow(full, target):
+        nonlocal followed
         cand = os.path.normpath(os.path.join(os.path.dirname(full), target))
         if "://" in target or not inside(os.path.realpath(cand), real_root) or not os.path.isfile(cand):
             skipped.append({"item": f"include not followed: {target}", "reason": "outside the candidate folder, a URL or missing: read it by hand"})
-            return
-        read_requirements(cand, os.path.relpath(cand, root).replace(os.sep, "/"))
+            return None
+        followed += 1
+        rel = os.path.relpath(cand, root).replace(os.sep, "/")
+        if followed > MAX_INCLUDES:
+            note_unread(rel, f"include limit of {MAX_INCLUDES} reached: not read", False, "Include")
+            return None
+        return cand, rel
+
+    def read_requirements(full, rel):
+        pending = [(full, rel)]
+        while pending:
+            full, rel = pending.pop()
+            real = os.path.realpath(full)
+            if real in done:
+                continue
+            done.add(real)
+            text = load(full, rel, True)
+            if text is None:
+                continue
+            manifests.append(rel)
+            for n, line in logical_lines(text):
+                if not parse_requirement(line, rel, deps):
+                    bad.append((rel, f"line {n}", line))
+                m = INCLUDE.match(line.split(" #")[0].strip())
+                if m:
+                    nxt = follow(full, m.group(1))
+                    if nxt:
+                        pending.append(nxt)
 
     for full, rel in files:
         base = os.path.basename(rel)
@@ -417,14 +473,17 @@ def gather(root):
             parse_package_json(text, rel, deps, hooks)
         elif base == "package-lock.json":
             manifests.append(rel)
-            parse_lock(text, rel, lock)
+            parse_lock(text, rel, lock, os.path.dirname(full), real_root)
         elif base == "pyproject.toml":
             manifests.append(rel)
-            parse_pyproject(text, rel, deps)
+            parse_pyproject(text, rel, deps, bad)
         if ext in CODE_EXT:
             for eco, name in code_imports(text, ext):
                 used.setdefault((eco, name), rel)
     skipped.extend(lock["skipped"])
+    for rel, where, text in bad:
+        skipped.append({"item": f"unparsed {where}: {sanitize(text)}", "reason": "not a requirement the checker can parse: not checked"})
+        unread.append({"file": rel, "reason": f"unparsed {where}", "manifest": False, "label": "Requirement"})
     resolved = [resolve(d, lock) for d in deps]
     return {"deps": deps, "resolved": resolved, "hooks": hooks, "lock": lock, "manifests": manifests, "used": used,
             "local": collect_local(files), "skipped": skipped, "unread": unread}
@@ -496,11 +555,11 @@ def osv_lookup(pairs):
             if pages >= OSV_MAX_PAGES:
                 raise ApiError("OSV paging did not finish")
             resp = fetch_json(OSV_BATCH, {"queries": [{**query, "page_token": token}]})
-            results = resp.get("results") if isinstance(resp, dict) else None
-            if not isinstance(results, list) or len(results) != 1 or not isinstance(results[0], dict):
+            page = resp.get("results") if isinstance(resp, dict) else None
+            if not isinstance(page, list) or len(page) != 1 or not isinstance(page[0], dict):
                 raise ApiError("OSV returned an unexpected page response")
-            ids += osv_ids(results[0])
-            token = results[0].get("next_page_token")
+            ids += osv_ids(page[0])
+            token = page[0].get("next_page_token")
             pages += 1
         ids = list(dict.fromkeys(ids))
         if pair[2] is None:
@@ -562,10 +621,14 @@ def evaluate(g, reg, osv, now):
             else:
                 add("D003", "medium", "Known vulnerability", text, "")
     for u in g["unread"]:
-        if u["manifest"]:
-            add("D010", "high", f"Manifest not read: {u['file']} ({u['reason']})", u["reason"], u["file"])
+        add("D010", "high" if u["manifest"] else "medium", f"{u['label']} not read: {u['file']} ({u['reason']})", u["reason"], u["file"])
+    for m in g["lock"]["mismatch"]:
+        add("D007", "high", "lock entry resolves to a different package", m["evidence"], m["file"])
+    for k in g["lock"]["links"]:
+        if k["outside"]:
+            add("D007", "high", "Lockfile link entry points outside the candidate folder", f"{k['name']} -> {k['resolved'] or 'unknown'}", k["file"])
         else:
-            add("D010", "medium", f"Code file not read: {u['file']} ({u['reason']})", u["reason"], u["file"])
+            add("D007", "medium", "Lockfile link entry points at a local path", f"{k['name']} -> {k['resolved']}", k["file"])
     for r in g["lock"]["resolved"]:
         host = urllib.parse.urlsplit(r["resolved"]).hostname or r["resolved"]
         sev = "high" if INSECURE_SOURCE.match(r["resolved"]) else "medium"
@@ -591,8 +654,7 @@ def run_checks(g, now):
         if key not in reg:
             reg[key] = registry_info(d["eco"], d["target"], now)
         pairs.add((d["eco"], d["target"], d["version"]))
-        if d["range"]:
-            pairs.add((d["eco"], d["target"], None))
+        pairs.add((d["eco"], d["target"], None))
     pairs |= {("npm", n, v) for n, v in g["lock"]["all"]}
     return reg, osv_lookup(sorted(pairs, key=lambda p: (p[0], p[1], p[2] or "")))
 
@@ -668,15 +730,23 @@ def run(argv):
         root, tmp = resolve_root(a.target)
         g = gather(root)
         third_party = sorted(f"{n} ({f})" for (e, n), f in g["used"].items() if n not in g["local"])
-        if not g["deps"] and not g["lock"]["all"] and not g["hooks"] and not third_party and not g["unread"] and not g["lock"]["resolved"]:
+        lock_flags = any(g["lock"][k] for k in ("resolved", "links", "mismatch"))
+        if not g["deps"] and not g["lock"]["all"] and not g["hooks"] and not third_party and not g["unread"] and not lock_flags:
             message = NO_DEPS if not g["skipped"] else f"{NO_DEPS} in the files that were read"
+            findings = []
+            if g["skipped"]:
+                evidence = "; ".join(f"{m['item']}: {m['reason']}" for m in g["skipped"])
+                findings.append({"id": "D011", "severity": "medium", "title": "dependencies could not be resolved", "evidence": evidence, "file": ""})
             if a.json:
-                print(json.dumps({"message": message, "manifests": g["manifests"], "not_checked": g["skipped"], "findings": []}, indent=2))
-            else:
-                print(message + ". Nothing to look up.")
+                print(json.dumps({"message": message, "manifests": g["manifests"], "not_checked": g["skipped"], "findings": findings}, indent=2))
+            elif findings:
+                print(message + ".")
+                print(f"[MEDIUM] D011  {findings[0]['title']}")
                 for m in g["skipped"]:
                     print(f"Not checked: {sanitize(m['item'])}: {sanitize(m['reason'])}")
-            return 0
+            else:
+                print(message + ". Nothing to look up.")
+            return exit_code(findings)
         now = datetime.now(timezone.utc)
         reg, osv = run_checks(g, now)
         findings = evaluate(g, reg, osv, now)

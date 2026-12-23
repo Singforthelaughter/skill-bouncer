@@ -391,7 +391,7 @@ class Deps(Base):
                 fake = make_fake(npm={"evil": npm_doc()})
                 code, r, _ = self.run_deps({"package.json": pkg(dependencies={"evil": spec})}, fake)
                 self.assertEqual(r["not_checked"], [])
-                self.assertEqual(fake.batches, [1])
+                self.assertEqual(fake.batches, [2])
 
     def test_REG_W9_ranges_send_floor_and_name_only_and_keep_malicious_ids(self):
         for spec, floor in (("^1.2.3", "1.2.3"), ("~1.2.3", "1.2.3"), (">=1.2.3", "1.2.3"), (">=1.2.3 <2", "1.2.3"), ("1.x", "1.0.0"),
@@ -523,13 +523,13 @@ class Deps(Base):
 
     def test_REG_W10_unreadable_manifest_is_high(self):
         d = self.make({"package.json": pkg(dependencies={"left-pad": "1.3.0"})})
-        real = deps.read_text
+        real = deps.read_bytes
 
         def deny(path):
             if path.endswith("package.json"):
                 raise PermissionError(13, "Permission denied")
             return real(path)
-        with mock.patch.object(deps, "read_text", deny):
+        with mock.patch.object(deps, "read_bytes", deny):
             code, r, _ = invoke(d, make_fake(npm={"left-pad": npm_doc()}))
         self.assertEqual(code, 2)
         self.assertIn("Permission denied", next(f for f in r["findings"] if f["id"] == "D010")["title"])
@@ -538,6 +538,147 @@ class Deps(Base):
         with mock.patch.object(deps.bouncer, "MAX_FILES", 2):
             code, r, _ = self.run_deps({f"f{i}.txt": "x" for i in range(5)})
         self.assertTrue(any("too many files" in m["reason"] for m in r["not_checked"]))
+
+    def test_REG_W11_non_exact_v2_lock_version_cannot_hide_a_malicious_advisory(self):
+        lock = json.dumps({"lockfileVersion": 3, "packages": {"": {}, "node_modules/evil": {"version": "latest"}}})
+        fake = make_fake(npm={"evil": npm_doc()}, vulns={("npm", "evil", None): ["MAL-7"]}, details={"MAL-7": advisory("MAL-7")})
+        code, r, _ = self.run_deps({"package.json": pkg(dependencies={"evil": "^1.0.0"}), "package-lock.json": lock}, fake)
+        self.assertEqual(code, 2)
+        self.assertIn("D001", ids(r))
+        self.assertTrue(any(m["item"] == "evil latest" and "not exact" in m["reason"] for m in r["not_checked"]))
+        self.assertTrue(any(m["item"] == "evil ^1.0.0" and "range" in m["reason"] for m in r["not_checked"]))
+
+    def test_REG_W11_exact_lock_version_still_overrides_a_range(self):
+        lock = json.dumps({"lockfileVersion": 3, "packages": {"": {}, "node_modules/a": {"version": "1.4.0"}}})
+        fake = make_fake(npm={"a": npm_doc()})
+        code, r, _ = self.run_deps({"package.json": pkg(dependencies={"a": "^1.0.0"}), "package-lock.json": lock}, fake)
+        self.assertEqual(r["not_checked"], [])
+        self.assertEqual(code, 0)
+
+    def test_REG_W11_name_only_query_is_sent_for_exact_pins_too(self):
+        fake = make_fake(npm={"evil": npm_doc()}, vulns={("npm", "evil", None): ["MAL-7"]}, details={"MAL-7": advisory("MAL-7")})
+        code, r, _ = self.run_deps({"package.json": pkg(dependencies={"evil": "1.0.0"})}, fake)
+        self.assertEqual(code, 2)
+        self.assertIn("D001", ids(r))
+
+    def test_REG_W12_utf8_bom_requirements_line_is_still_checked(self):
+        d = self.tmpdir()
+        Path(d, "requirements.txt").write_bytes(b"\xef\xbb\xbfevil==1.0.0\n")
+        fake = make_fake(pypi={"evil": pypi_doc()}, vulns={("PyPI", "evil", "1.0.0"): ["MAL-9"]}, details={"MAL-9": advisory("MAL-9")})
+        code, r, _ = invoke(d, fake)
+        self.assertEqual(code, 2)
+        self.assertIn("D001", ids(r))
+
+    def test_REG_W12_utf16_and_utf32_manifests_are_decoded(self):
+        for enc in ("utf-16", "utf-32"):
+            with self.subTest(enc=enc):
+                d = self.tmpdir()
+                Path(d, "requirements.txt").write_bytes("evil==1.0.0\n".encode(enc))
+                fake = make_fake(pypi={"evil": pypi_doc()}, vulns={("PyPI", "evil", "1.0.0"): ["MAL-9"]}, details={"MAL-9": advisory("MAL-9")})
+                code, r, _ = invoke(d, fake)
+                self.assertEqual(code, 2)
+
+    def test_REG_W12_utf16_package_json_is_decoded(self):
+        d = self.tmpdir()
+        Path(d, "package.json").write_bytes(pkg(dependencies={"left-pad": "1.3.0"}).encode("utf-16"))
+        code, r, _ = invoke(d, make_fake(npm={"left-pad": npm_doc()}))
+        self.assertEqual((code, r["manifests"]), (0, ["package.json"]))
+
+    def test_REG_W12_undecodable_manifest_is_high(self):
+        d = self.tmpdir()
+        Path(d, "requirements.txt").write_bytes(b"requests==2.0.0\n\xff\xfe\x80\n")
+        code, r, _ = invoke(d, make_fake())
+        self.assertEqual(code, 2)
+        self.assertEqual(next(f for f in r["findings"] if f["id"] == "D010")["severity"], "high")
+
+    def test_REG_W12_unparsed_requirement_line_is_listed_and_medium(self):
+        files = {"requirements.txt": "left-pad==1.0.0\n# fine\n\n!!bad line\\\n  more\n"}
+        code, r, _ = self.run_deps(files, make_fake(pypi={"left-pad": pypi_doc()}))
+        self.assertEqual(code, 1)
+        self.assertEqual([f["severity"] for f in r["findings"] if f["id"] == "D010"], ["medium"])
+        self.assertTrue(any(m["item"].startswith("unparsed line 4: !!bad line") for m in r["not_checked"]))
+
+    def test_REG_W12_unparsed_line_alone_never_reads_clean(self):
+        code, r, _ = self.run_deps({"requirements.txt": "!!bad\n"})
+        self.assertEqual(code, 1)
+        self.assertEqual([m["item"] for m in r["not_checked"]], ["unparsed line 1: !!bad"])
+
+    def test_REG_I15_lock_entry_resolving_to_a_different_package_is_high(self):
+        cases = {
+            "name": {"version": "1.0.0", "name": "other"},
+            "url": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/other/-/other-1.0.0.tgz"},
+            "scoped-url": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/@s/other/-/other-1.0.0.tgz"},
+        }
+        for label, meta in cases.items():
+            with self.subTest(label=label):
+                lock = json.dumps({"lockfileVersion": 3, "packages": {"node_modules/a": meta}})
+                fake = make_fake(npm={"other": npm_doc(), "a": npm_doc()})
+                code, r, _ = self.run_deps({"package-lock.json": lock}, fake)
+                found = [f for f in r["findings"] if f["title"] == "lock entry resolves to a different package"]
+                self.assertEqual([(f["id"], f["severity"]) for f in found], [("D007", "high")])
+                self.assertEqual(code, 2)
+
+    def test_REG_I15_matching_registry_entry_is_clean(self):
+        lock = json.dumps({"lockfileVersion": 3, "packages": {
+            "node_modules/a": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz"},
+            "node_modules/@s/b": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/@s/b/-/b-1.0.0.tgz"}}})
+        code, r, _ = self.run_deps({"package-lock.json": lock})
+        self.assertEqual((code, r["findings"]), (0, []))
+
+    def test_REG_I20_link_entry_is_medium_and_outside_the_folder_is_high(self):
+        for target, sev, code_expected in (("packages/a", "medium", 1), ("../../escape", "high", 2), ("/etc", "high", 2)):
+            with self.subTest(target=target):
+                lock = json.dumps({"lockfileVersion": 3, "packages": {"node_modules/a": {"resolved": target, "link": True}}})
+                code, r, _ = self.run_deps({"package-lock.json": lock})
+                found = [f for f in r["findings"] if f["id"] == "D007"]
+                self.assertEqual([f["severity"] for f in found], [sev])
+                self.assertEqual(code, code_expected)
+
+    def test_REG_I16_manifest_at_the_limit_is_read_and_one_over_is_not(self):
+        body = pkg(dependencies={"left-pad": "1.3.0"})
+        with mock.patch.object(deps.bouncer, "MAX_FILE", len(body)):
+            code, r, _ = self.run_deps({"package.json": body}, make_fake(npm={"left-pad": npm_doc()}))
+        self.assertEqual((code, r["findings"], r["manifests"]), (0, [], ["package.json"]))
+        with mock.patch.object(deps.bouncer, "MAX_FILE", len(body) - 1):
+            code, r, _ = self.run_deps({"package.json": body}, make_fake(npm={"left-pad": npm_doc()}))
+        self.assertEqual(code, 2)
+        self.assertEqual(next(f for f in r["findings"] if f["id"] == "D010")["severity"], "high")
+
+    def test_REG_I17_only_non_exact_v1_lock_entries_do_not_read_as_nothing_to_look_up(self):
+        lock = json.dumps({"lockfileVersion": 1, "dependencies": {"a": {"version": "github:x/a#abc"}}})
+        code, r, _ = self.run_deps({"package-lock.json": lock})
+        self.assertEqual(code, 1)
+        self.assertEqual([(f["id"], f["severity"]) for f in r["findings"]], [("D011", "medium")])
+        code, out, _ = self.run_deps({"package-lock.json": lock}, as_json=False)
+        self.assertEqual(code, 1)
+        self.assertNotIn("Nothing to look up", out)
+        self.assertIn("a github:x/a#abc", out)
+
+    def test_REG_I17_file_cap_hit_exits_one_not_zero(self):
+        with mock.patch.object(deps.bouncer, "MAX_FILES", 2):
+            code, r, _ = self.run_deps({f"f{i}.txt": "x" for i in range(5)})
+        self.assertEqual(code, 1)
+        self.assertEqual([f["id"] for f in r["findings"]], ["D011"])
+
+    def test_REG_I18_long_include_chain_is_capped_and_listed_not_a_crash(self):
+        files = {"requirements.txt": "-r r1.in\n"}
+        for i in range(1, 80):
+            files[f"r{i}.in"] = f"-r r{i + 1}.in\n"
+        files["r80.in"] = "evil==1.0.0\n"
+        code, r, _ = self.run_deps(files, make_fake())
+        self.assertEqual(code, 1)
+        self.assertEqual(len(r["manifests"]), deps.MAX_INCLUDES + 1)
+        found = [f for f in r["findings"] if f["id"] == "D010"]
+        self.assertEqual([f["severity"] for f in found], ["medium"])
+        self.assertIn("include limit", found[0]["evidence"])
+
+    def test_REG_I18_include_chain_within_the_cap_is_fully_read(self):
+        files = {"requirements.txt": "-r r1.in\n"}
+        for i in range(1, 30):
+            files[f"r{i}.in"] = f"-r r{i + 1}.in\n"
+        files["r30.in"] = "left-pad==1.0.0\n"
+        code, r, _ = self.run_deps(files, make_fake(pypi={"left-pad": pypi_doc()}))
+        self.assertEqual((code, len(r["manifests"])), (0, 31))
 
     def test_REG_network_failure_exits_three(self):
         def down(url, data=None):
