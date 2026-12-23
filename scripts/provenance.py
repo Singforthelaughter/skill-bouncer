@@ -161,6 +161,8 @@ def collect(owner, repo, expect_name):
             "name": u.get("name"),
             "blog": u.get("blog"),
             "company": u.get("company"),
+            "twitter_username": u.get("twitter_username"),
+            "email": u.get("email"),
         },
         "contributors": len(contributors) if isinstance(contributors, list) else 0,
         "latest_release": (release or {}).get("published_at") or (release or {}).get("created_at"),
@@ -168,6 +170,8 @@ def collect(owner, repo, expect_name):
         "security_md": has_security_md,
         "issues_disabled": issues_disabled,
         "issue_hits": scan_issues(issues),
+        "issue_count": len(issues),
+        "issue_comment_count": sum(num(i.get("comments")) for i in issues if isinstance(i, dict)),
         "gaps": gaps,
         "lookalike": None,
     }

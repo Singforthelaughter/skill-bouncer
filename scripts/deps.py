@@ -501,11 +501,14 @@ def gather(root):
             "local": collect_local(files), "skipped": skipped, "unread": unread}
 
 
-def registry_info(eco, name, now):
+def registry_url(eco, name):
     if eco == "npm":
-        url = "https://registry.npmjs.org/" + urllib.parse.quote(name, safe="@")
-    else:
-        url = f"https://pypi.org/pypi/{urllib.parse.quote(name)}/json"
+        return NPM_REGISTRY + urllib.parse.quote(name, safe="@")
+    return f"https://pypi.org/pypi/{urllib.parse.quote(name)}/json"
+
+
+def registry_info(eco, name, now):
+    url = registry_url(eco, name)
     try:
         doc = fetch_json(url)
     except ApiError as e:
@@ -732,6 +735,21 @@ def render(g, findings, missed):
     return "\n".join(lines)
 
 
+def analyze(root, now):
+    g = gather(root)
+    third_party = sorted(f"{n} ({f})" for (e, n), f in g["used"].items() if n not in g["local"])
+    lock_flags = any(g["lock"][k] for k in ("resolved", "links", "mismatch"))
+    if not g["deps"] and not g["lock"]["all"] and not g["hooks"] and not third_party and not g["unread"] and not lock_flags:
+        message = NO_DEPS if not g["skipped"] else f"{NO_DEPS} in the files that were read"
+        findings = []
+        if g["skipped"]:
+            evidence = "; ".join(f"{m['item']}: {m['reason']}" for m in g["skipped"])
+            findings.append({"id": "D011", "severity": "medium", "title": "dependencies could not be resolved", "evidence": evidence, "file": ""})
+        return {"g": g, "findings": findings, "missed": list(g["skipped"]), "message": message}
+    reg, osv = run_checks(g, now)
+    return {"g": g, "findings": evaluate(g, reg, osv, now), "missed": not_checked(g), "message": None}
+
+
 def run(argv):
     ap = Parser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("target")
@@ -740,15 +758,9 @@ def run(argv):
     tmp = None
     try:
         root, tmp = resolve_root(a.target)
-        g = gather(root)
-        third_party = sorted(f"{n} ({f})" for (e, n), f in g["used"].items() if n not in g["local"])
-        lock_flags = any(g["lock"][k] for k in ("resolved", "links", "mismatch"))
-        if not g["deps"] and not g["lock"]["all"] and not g["hooks"] and not third_party and not g["unread"] and not lock_flags:
-            message = NO_DEPS if not g["skipped"] else f"{NO_DEPS} in the files that were read"
-            findings = []
-            if g["skipped"]:
-                evidence = "; ".join(f"{m['item']}: {m['reason']}" for m in g["skipped"])
-                findings.append({"id": "D011", "severity": "medium", "title": "dependencies could not be resolved", "evidence": evidence, "file": ""})
+        result = analyze(root, datetime.now(timezone.utc))
+        g, findings, missed, message = result["g"], result["findings"], result["missed"], result["message"]
+        if message:
             if a.json:
                 print(json.dumps({"message": message, "manifests": g["manifests"], "not_checked": g["skipped"], "findings": findings}, indent=2))
             elif findings:
@@ -759,10 +771,6 @@ def run(argv):
             else:
                 print(message + ". Nothing to look up.")
             return exit_code(findings)
-        now = datetime.now(timezone.utc)
-        reg, osv = run_checks(g, now)
-        findings = evaluate(g, reg, osv, now)
-        missed = not_checked(g)
     finally:
         if tmp:
             shutil.rmtree(tmp, ignore_errors=True)

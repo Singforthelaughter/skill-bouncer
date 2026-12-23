@@ -1,44 +1,53 @@
 # Skill Bouncer verdict
 
-- Skill: `<name>`
-- Source: `<url or path>`, found via `<directory / search / friend / agent>`
-- Scanned with: `python scripts/bouncer.py`, exit code `<0|1|2|3>`
-- Exit 3 means no scan ran: fix the invocation and re-scan before any verdict.
-- Provenance: `python scripts/provenance.py`, exit code `<0|1|2|3>`
-- Dependencies: `python scripts/deps.py`, exit code `<0|1|2|3>`
-- Exit 3 on any check means it did not run: fix and re-run before any verdict. An interrupt (Ctrl-C) is not an exit code of this tool: re-run.
-- B023 (file over 2 MB, partly scanned) or D010 (file not read) or D011 (nothing resolved, something skipped): read that file by hand and record it.
-- Files read by a person or agent: `<n of n>`
-- Verdict: ADMIT | ADMIT WITH EDITS | REJECT
+Filled by `scripts/vet.py`. Code computes the verdict. Nobody types it. ADMIT WITH EDITS is never computed: only a person sets it, in chat, after reading this report.
 
-## Five questions
-1. Provenance:
-2. Run-on-install:
-3. Hidden code:
-4. Reach:
-5. Overlap and value:
+- Skill: `{{skill}}`
+- Source: `{{source}}`
+- Repository checked: `{{repository}}`
+- Repository URLs found in the candidate: {{declared}}
+- Steps: {{steps}}
+- Files scanned: {{file_count}}, files_sha256 `{{files_sha256}}`
+- Verdict: **{{verdict}}** (exit code {{exit_code}})
 
-## Provenance
-- Creator and org, and how verified (web search, other repos, links both ways):
-- Official source of this skill name, and whether this is it:
-- Issues, discussions and reviews checked for security reports:
-- Optional lookups listed as "not checked" (for example contributors), and P011 if issues are disabled:
-- P findings and what was done about each:
+A step marked failed or skipped is a V000 finding or a V001 finding above. Exit 3 means no verdict: fix the cause and run again.
 
-## Dependencies
-- Libraries declared, and manifests read:
-- Each library confirmed real (maintainers, age, downloads); web search done where OSV was silent:
-- Every item in the "Not checked against OSV" section, and how it was checked by hand:
-- D findings and what was done about each:
+## Findings ({{finding_count}})
 
-## Findings
-A medium or high finding counts as cleared only when a person names it and writes a reason that rests on a fact they checked (see Verdicts in `SKILL.md`).
+{{findings_table}}
 
-| Sev | Rule | File:line | Issue | Cleared by person? (reason) |
-|---|---|---|---|---|
+## Open items
 
-## Required edits
-- ...
+Code cannot decide these. Each stays open until a person clears it in clearances.json.
+
+{{open_items}}
+
+Web searches to run for O001:
+
+{{queries}}
+
+O003 data:
+
+{{reviews}}
+
+O002 file list, every file the scan read:
+
+{{file_list}}
+
+## Clearances used
+
+{{clearances_table}}
+
+## Stale clearances (no finding has this fingerprint now)
+
+{{stale_clearances}}
+
+## Invalid clearances (refused)
+
+{{invalid_clearances}}
 
 ## Next step
-User confirms before any copy into a skills directory.
+
+{{next_step}}
+
+Generated {{generated_at}}

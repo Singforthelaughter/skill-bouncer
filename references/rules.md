@@ -78,12 +78,51 @@ An API failure in either script is exit 3, never a clean result. Any other unexp
 
 Text output prints every string from the candidate or from a remote service as one line, with control characters and ANSI codes removed and long values cut at 160 characters. `--json` keeps the full values.
 
+## Vet rules
+
+One row per rule in `scripts/vet.py`. Tests in `tests/test_vet.py`. `vet.py` runs the scanner, provenance and dependency checks as libraries, then these. Thresholds live in the `THRESHOLDS` dict at the top of the file. A finding is `{id, severity, source, file, line, evidence, fingerprint}`. The fingerprint is the first 16 hex of sha256 over `id|file|evidence`, with spaces collapsed and a count of days ("5 days") normalised so a clearance survives the passing of a day.
+
+| ID | Sev | Tell | Where the tell comes from |
+|---|---|---|---|
+| V000 | high | A step did not run (error, network, parse). Cannot be cleared: run it again | nothing reads clean by omission |
+| V001 | medium | No source repository declared, or several found and none chosen (pass `--repo`). A repository is taken from `package.json` `repository` or a `pyproject.toml` URL first, then from `SKILL.md` or the README | no source to check |
+| V010 | high | Repository URL declared in `package.json` or `pyproject.toml` is not the repository checked | identity mismatch |
+| V011 | medium | Skill name matches neither the repo name nor any folder holding a `SKILL.md` in the repo | renamed copy |
+| V012 | high | Another owner has a repo with the skill name and 10 times the stars (the P006 search, reused) | impersonation |
+| V013 | medium | Owner profile has no blog, twitter, company or email, and the README links to no page the owner controls (the owner's profile page, `<owner>.github.io`, the profile blog) | anonymous owner |
+| V014 | low | Owner profile blog is not linked from the README | links do not point both ways |
+| V015 | medium | The candidate publishes an npm or PyPI package (or a declared dependency has the skill's name) and its registry maintainers, author and repository owner do not match the GitHub owner by login, name or email | package under another identity |
+| V016 | medium | Owner has under 2 public repos in the first page, or all were created within 30 days of each other | throwaway account |
+| V017 | high | Repo under 14 days old with 50 or more stars, or 100 or more stars with a star to fork ratio over 200 | inflated stars |
+| V018 | medium | One contributor and over 100 stars | one author, large following |
+| V020 | medium | Something was not checked: every "Not checked against OSV" entry, every provenance or cross-check lookup GitHub refused or truncated (a gap), and every scanner finding that says a file was not fully read (B017, B023, a nested archive, an unreadable binary). Evidence is the entry text. Needs an explicit clearance | nothing "not checked" may reach ADMIT silently |
+
+## Open items
+
+What code cannot decide. Always emitted, never gated by `--installed` or the network. Severity medium. A clearance for one needs its proof in `reason`, or `vet.py` refuses it.
+
+| ID | Item | Clearance reason must hold |
+|---|---|---|
+| O001 | Creator legitimacy by web search. The report prints the exact queries from the owner login, owner name, repo name and skill name | at least one URL |
+| O002 | Every file read. The report lists each file with size and sha256, and `files_sha256`: the sha256 over the sorted lines `path:sha256` joined by newlines | the `files_sha256` value, proving the reviewed set equals the scanned set |
+| O003 | Reviews and discussions. The report shows Discussions titles (best effort: the REST API may not serve them) and issue and pull request comment counts | a URL, or the words "none found" |
+
+## Clearances
+
+`clearances.json` is a list of `{fingerprint, reason, cleared_by, date}`. `reason` and `cleared_by` are non-empty and `date` is `YYYY-MM-DD`. A clearance applies to one exact fingerprint. A high finding needs a reason of at least 20 characters. V000 cannot be cleared. An entry whose fingerprint matches no finding is reported as stale. An entry that fails a rule is reported as invalid and clears nothing. The verdict lists every clearance used.
+
 ## Verdict from findings
 
-- Any high finding, from the scanner or a P or D rule: REJECT, unless a person clears that finding by name.
-- Medium findings, no high: REVIEW. A person reads each one in context. A medium finding the person clears (names it and writes the reason in the verdict) no longer blocks ADMIT. See Verdicts in `SKILL.md`.
-- No medium or high (low only, or none): CLEAN-BY-SCAN. Still read every file.
+Computed by `vet.py`, never written by hand. Sort order for every list: severity (high first), id, file, line, fingerprint.
+
+- Any uncleared high finding: REJECT (exit 2).
+- No uncleared high, and any uncleared medium finding or uncleared open item: REVIEW (exit 1).
+- No uncleared high or medium finding and no uncleared open item: ADMIT (exit 0). Low findings do not count.
+- Exit 3: bad usage or an unexpected error. No verdict.
+- ADMIT WITH EDITS is never computed. Only a person sets it.
+
+The standalone scripts keep their own exit codes: any high finding is REJECT unless a person clears that finding by name, a medium finding is REVIEW, and no medium or high finding is CLEAN-BY-SCAN (still read every file).
 
 ## Limits
 
-Static text matching only. A skill that fetches its real instructions from a URL at run time looks clean if the URL is in no list. B008 and B101 exist to catch that case. It never runs candidate code, so it cannot see behaviour.
+Static text matching and public-API facts only. A skill that fetches its real instructions from a URL at run time looks clean if the URL is in no list. B008 and B101 exist to catch that case. It never runs candidate code, so it cannot see behaviour.

@@ -166,6 +166,13 @@ def scan_tree(root, installed):
     return files, out
 
 
+def frontmatter(skill_md):
+    m = re.match(r"---\r?\n(.*?)\r?\n---", skill_md, re.S)
+    if not m:
+        return None
+    return dict(re.findall(r"^([A-Za-z_-]+):\s*(.*)$", m.group(1), re.M))
+
+
 def check_structure(skill_md, installed):
     out = []
     if skill_md is None:
