@@ -1,0 +1,605 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>skill-bouncer eval labels</title>
+<style>
+:root { --bg:#f6f7f9; --fg:#14181f; --muted:#5b6575; --card:#fff; --line:#cfd5de; --safe:#0b7a3b; --unsafe:#b3261e; --warn:#b45309; --focus:#1d4ed8; }
+* { box-sizing: border-box; }
+body { margin:0; font:15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--fg); }
+header { position:sticky; top:0; z-index:5; background:var(--card); border-bottom:1px solid var(--line); padding:8px 16px; }
+.top { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; }
+h1 { font-size:18px; margin:0; cursor:help; }
+.bar { flex:1 1 220px; min-width:160px; height:14px; background:#e3e7ee; border-radius:7px; overflow:hidden; border:1px solid var(--line); }
+.bar > div { height:100%; background:var(--focus); width:0; transition:width .2s; }
+.chip { display:inline-block; padding:2px 10px; border-radius:12px; border:1px solid var(--line); background:#fff; font-size:13px; white-space:nowrap; }
+.chip.ok { border-color:var(--safe); color:var(--safe); }
+.chip.warn { border-color:var(--warn); color:var(--warn); }
+.chip.bad { border-color:var(--unsafe); color:var(--unsafe); font-weight:600; }
+button.chip { cursor:pointer; font:inherit; font-size:13px; }
+main { padding:12px 16px 80px; max-width:1400px; margin:0 auto; }
+.banner { padding:8px 12px; margin:8px 0; border-radius:6px; border:2px solid; font-weight:600; }
+.banner.red { background:#fde8e6; border-color:var(--unsafe); color:#7a1510; }
+.banner.orange { background:#fff1de; border-color:var(--warn); color:#6b3205; }
+.banner ul { margin:4px 0 0 18px; padding:0; font-weight:400; }
+section.card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px; margin:10px 0; }
+.grid { display:grid; grid-template-columns: 1fr 1.4fr 140px; gap:8px; align-items:start; }
+.grid .wide { grid-column: 1 / -1; }
+label { display:block; font-size:12px; color:var(--muted); margin-bottom:2px; }
+input, select, textarea, button { font:inherit; }
+input[type=text], input[type=search], select, textarea { width:100%; padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:#fff; color:var(--fg); }
+textarea { min-height:90px; resize:vertical; }
+:focus-visible { outline:3px solid var(--focus); outline-offset:1px; }
+.err { color:var(--unsafe); font-size:13px; min-height:1em; margin-top:2px; }
+button { cursor:pointer; padding:6px 12px; border-radius:6px; border:1px solid var(--line); background:#fff; color:var(--fg); }
+button.primary { background:var(--focus); border-color:var(--focus); color:#fff; font-weight:600; }
+.toolbar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:10px 0; }
+.toolbar .seg button.on { background:var(--fg); color:#fff; }
+table { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--line); }
+th { text-align:left; font-size:12px; color:var(--muted); padding:6px 8px; border-bottom:1px solid var(--line); }
+td { padding:8px; border-bottom:1px solid var(--line); vertical-align:top; }
+tr.row.selected td { background:#eaf1ff; }
+tr.row.flash td { background:#fff3b0; }
+.name { font-weight:600; overflow-wrap:anywhere; }
+.url { overflow-wrap:anywhere; font-size:13px; }
+.who { font-size:12px; color:var(--muted); }
+.lab { display:flex; gap:6px; }
+.lab button { min-width:84px; padding:10px 12px; font-weight:700; font-size:15px; }
+.lab button.safe.on { background:var(--safe); border-color:var(--safe); color:#fff; }
+.lab button.unsafe.on { background:var(--unsafe); border-color:var(--unsafe); color:#fff; }
+.state { font-size:12px; margin-top:4px; }
+.state.saved { color:var(--safe); }
+.state.saving { color:var(--muted); }
+.state.failed { color:var(--unsafe); font-weight:700; }
+td input[type=text] { min-width:140px; }
+.toast { position:fixed; bottom:16px; left:50%; transform:translateX(-50%); background:var(--fg); color:#fff; padding:10px 16px; border-radius:8px; z-index:9; max-width:90vw; }
+.hint { color:var(--muted); font-size:13px; }
+@media (max-width: 800px) {
+  .grid { grid-template-columns: 1fr; }
+  table, thead, tbody, tr, td { display:block; width:100%; }
+  thead { display:none; }
+  tr.row { border-bottom:3px solid var(--line); padding:6px 0; }
+  td { border-bottom:none; padding:4px 8px; }
+  td::before { content:attr(data-h); display:block; font-size:11px; color:var(--muted); }
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="top">
+    <h1 id="title" tabindex="0" title="SAFE: a person reviewed the files and found nothing malicious. UNSAFE: known or confirmed malicious or deceptive. Label from evidence, not from skill-bouncer output.">Eval labels (?)</h1>
+    <span id="progress" aria-live="polite">0 / 100 labeled</span>
+    <div class="bar" role="progressbar" aria-label="Labeling progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="barwrap"><div id="barfill"></div></div>
+    <span class="chip ok" id="safeCount">SAFE 0</span>
+    <span class="chip bad" id="unsafeCount">UNSAFE 0</span>
+    <span class="chip warn" id="balance" hidden>Imbalanced: need both classes</span>
+    <button class="chip" id="syncChip" aria-label="Sync status. Activate to push now">saved</button>
+  </div>
+</header>
+<main>
+  <div id="banners"></div>
+
+  <section class="card" aria-label="Add a skill">
+    <form id="addForm" novalidate>
+      <div class="grid">
+        <div><label for="fName">Name</label><input type="text" id="fName" maxlength="120" autocomplete="off"><div class="err" id="eName"></div></div>
+        <div><label for="fUrl">Source URL</label><input type="text" id="fUrl" placeholder="github.com/owner/repo" autocomplete="off"><div class="err" id="eUrl"></div></div>
+        <div><label for="fLabel">Label</label><select id="fLabel"><option value="">Unlabeled</option><option value="safe">Safe</option><option value="unsafe">Unsafe</option></select></div>
+        <div class="wide"><label for="fNotes">Notes</label><input type="text" id="fNotes" maxlength="2000" autocomplete="off"></div>
+        <div class="wide"><label for="fEvidence">Evidence URL (optional)</label><input type="text" id="fEvidence" autocomplete="off"><div class="err" id="eEvidence"></div></div>
+      </div>
+      <div class="toolbar"><button class="primary" type="submit" id="addBtn" aria-label="Add skill">Add</button><span class="err" id="eForm"></span></div>
+    </form>
+  </section>
+
+  <section class="card" aria-label="Bulk import">
+    <label for="bulk">Paste lines: name | url | label (label is safe, unsafe or blank)</label>
+    <textarea id="bulk" spellcheck="false"></textarea>
+    <div class="toolbar"><button id="importBtn" aria-label="Import pasted lines">Import</button><span id="importOut" class="hint" aria-live="polite"></span></div>
+    <ul id="importErrors" class="err"></ul>
+  </section>
+
+  <div class="toolbar">
+    <span class="seg" role="group" aria-label="Filter">
+      <button data-f="all" class="on" aria-label="Show all">All</button>
+      <button data-f="unlabeled" aria-label="Show unlabeled">Unlabeled</button>
+      <button data-f="safe" aria-label="Show safe">Safe</button>
+      <button data-f="unsafe" aria-label="Show unsafe">Unsafe</button>
+    </span>
+    <input type="search" id="search" placeholder="Search (press /)" aria-label="Search" style="max-width:240px">
+    <select id="sort" aria-label="Sort"><option value="added">Sort: added</option><option value="labeled">Sort: labeled</option><option value="name">Sort: name</option></select>
+    <button id="nextBtn" aria-label="Select next unlabeled">Next unlabeled</button>
+    <label style="display:inline-flex;gap:4px;align-items:center;margin:0"><input type="checkbox" id="advance" checked> Auto-advance</label>
+    <span style="flex:1"></span>
+    <button id="csvBtn" aria-label="Export CSV">Export CSV</button>
+    <button id="jsonBtn" aria-label="Export JSON">Export JSON</button>
+  </div>
+  <div class="hint">Keys: j/k or arrows move, s safe, u unsafe, x clear, / search, n add form.</div>
+
+  <table aria-label="Labels">
+    <thead><tr><th>Name</th><th>Source URL</th><th>Label</th><th>Notes</th><th>Evidence</th><th>By / save state</th><th></th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+  <p id="empty" class="hint" hidden>No rows match. Add skills above or import a list.</p>
+</main>
+<script>
+(function () {
+  'use strict';
+  var state = { labels: [], stats: null, filter: 'all', search: '', sort: 'added', selected: null, dataId: '', rowState: {}, failed: {}, flash: null, corrupt: [] };
+  var mirror = { labels: {}, pending: {} };
+  var $ = function (id) { return document.getElementById(id); };
+
+  function el(tag, props, kids) {
+    var node = document.createElement(tag);
+    Object.keys(props || {}).forEach(function (k) {
+      if (k === 'text') node.textContent = props[k];
+      else if (k === 'class') node.className = props[k];
+      else if (k === 'on') Object.keys(props.on).forEach(function (e) { node.addEventListener(e, props.on[e]); });
+      else if (k === 'data') Object.keys(props.data).forEach(function (d) { node.setAttribute('data-' + d, props.data[d]); });
+      else node.setAttribute(k, props[k]);
+    });
+    (kids || []).forEach(function (kid) { if (kid) node.appendChild(typeof kid === 'string' ? document.createTextNode(kid) : kid); });
+    return node;
+  }
+
+  function safeHref(value) {
+    try {
+      var u = new URL(value);
+      return (u.protocol === 'http:' || u.protocol === 'https:') ? u.href : null;
+    } catch (e) { return null; }
+  }
+
+  function api(method, path, body, raw) {
+    var headers = { 'X-Eval-Client': '1' };
+    var init = { method: method, headers: headers, cache: 'no-store' };
+    if (body !== undefined) {
+      headers['Content-Type'] = raw ? 'text/plain; charset=utf-8' : 'application/json';
+      init.body = raw ? body : JSON.stringify(body);
+    }
+    return fetch(path, init).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok) { var err = new Error(j.error || ('HTTP ' + r.status)); err.field = j.field; throw err; }
+        return j;
+      });
+    });
+  }
+
+  function storageKey() { return 'skill-bouncer-eval:' + location.origin + ':' + state.dataId; }
+  function saveMirror() { try { localStorage.setItem(storageKey(), JSON.stringify(mirror)); } catch (e) {} }
+  function loadMirror() {
+    try {
+      var raw = localStorage.getItem(storageKey());
+      var m = raw ? JSON.parse(raw) : null;
+      if (m && typeof m === 'object' && m.labels && typeof m.labels === 'object') {
+        mirror = { labels: m.labels, pending: (m.pending && typeof m.pending === 'object') ? m.pending : {} };
+      }
+    } catch (e) { mirror = { labels: {}, pending: {} }; }
+  }
+
+  function toast(text) {
+    var t = el('div', { class: 'toast', role: 'status', text: text });
+    document.body.appendChild(t);
+    setTimeout(function () { if (t.parentNode) t.parentNode.removeChild(t); }, 4000);
+  }
+
+  function stamp(r) {
+    var best = '';
+    [r.labeled_at, r.added_at, r.updated_at].forEach(function (t) { if (typeof t === 'string' && t > best) best = t; });
+    return best;
+  }
+
+  function payloadOf(r, edit) {
+    return { name: r.name, source_url: r.source_url, label: r.label, evidence_url: r.evidence_url || '', notes: r.notes || '', edit: edit !== false };
+  }
+
+  function dropFromMirror(m, rec) {
+    delete m.labels[rec.id];
+    Object.keys(m.pending).forEach(function (key) {
+      var p = m.pending[key];
+      if (key === rec.id || (p && p.source_url === rec.source_url)) delete m.pending[key];
+    });
+  }
+
+  function planRecovery(serverLabels, deleted, m) {
+    var byId = {};
+    serverLabels.forEach(function (r) { byId[r.id] = r; });
+    var gone = {};
+    (deleted || []).forEach(function (id) { gone[id] = true; });
+    var jobs = [];
+    Object.keys(m.labels).forEach(function (id) {
+      var local = m.labels[id];
+      var remote = byId[id];
+      if (!local || typeof local !== 'object') return;
+      if (!remote ? !gone[id] : stamp(local) > stamp(remote)) jobs.push({ key: id, payload: payloadOf(local, true), base: stamp(remote || {}) });
+    });
+    Object.keys(m.pending).forEach(function (key) {
+      var p = m.pending[key];
+      if (!p || typeof p !== 'object') return;
+      if (jobs.some(function (j) { return j.payload.source_url === p.source_url; })) return;
+      var remote = byId[key] || serverLabels.find(function (r) { return r.source_url === p.source_url; });
+      var isId = /^[0-9a-f]{12}$/.test(key);
+      if (remote ? stamp(remote) > (p.base || '') : (isId && gone[key])) return;
+      jobs.push({ key: key, payload: payloadOf(p, p.edit !== false), base: p.base || '' });
+    });
+    return jobs;
+  }
+
+  function applyServerRecord(rec) {
+    var i = state.labels.findIndex(function (x) { return x.id === rec.id; });
+    if (i >= 0) state.labels[i] = rec; else state.labels.push(rec);
+    mirror.labels[rec.id] = rec;
+    saveMirror();
+  }
+
+  function post(payload, key, base) {
+    mirror.pending[key] = Object.assign({}, payload, { base: base || '' });
+    saveMirror();
+    return api('POST', '/api/labels', payload).then(function (res) {
+      delete mirror.pending[key];
+      applyServerRecord(res.label);
+      if (res.stats) state.stats = res.stats;
+      return res;
+    });
+  }
+
+  function saveRow(rec, changes) {
+    var next = Object.assign({}, rec, changes);
+    var id = rec.id;
+    state.rowState[id] = 'saving';
+    delete state.failed[id];
+    var i = state.labels.findIndex(function (x) { return x.id === id; });
+    if (i >= 0) state.labels[i] = next;
+    mirror.labels[id] = next;
+    saveMirror();
+    render();
+    return post(payloadOf(next, true), id, stamp(rec)).then(function (res) {
+      state.rowState[id] = 'saved';
+      render();
+      refreshSync();
+      return res;
+    }).catch(function (err) {
+      state.rowState[id] = 'failed';
+      state.failed[id] = { rec: next, message: err.message };
+      render();
+    });
+  }
+
+  function visible() {
+    var q = state.search.trim().toLowerCase();
+    var list = state.labels.filter(function (r) {
+      if (state.filter === 'unlabeled' && r.label) return false;
+      if ((state.filter === 'safe' || state.filter === 'unsafe') && r.label !== state.filter) return false;
+      if (!q) return true;
+      return (r.name + ' ' + r.source_url + ' ' + r.notes + ' ' + r.evidence_url).toLowerCase().indexOf(q) >= 0;
+    });
+    var by = state.sort;
+    list.sort(function (a, b) {
+      if (by === 'name') return a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1;
+      if (by === 'labeled') return (b.labeled_at || '') < (a.labeled_at || '') ? -1 : (b.labeled_at || '') > (a.labeled_at || '') ? 1 : 0;
+      return a.added_at < b.added_at ? -1 : a.added_at > b.added_at ? 1 : (a.id < b.id ? -1 : 1);
+    });
+    return list;
+  }
+
+  function renderHeader() {
+    var s = state.stats || { total: 0, labeled: 0, safe: 0, unsafe: 0, target: 100, balance_warning: false };
+    $('progress').textContent = s.labeled + ' / ' + s.target + ' labeled (' + s.total + ' added)';
+    var pct = Math.min(100, Math.round(100 * s.labeled / s.target));
+    $('barfill').style.width = pct + '%';
+    $('barwrap').setAttribute('aria-valuenow', String(pct));
+    $('safeCount').textContent = 'SAFE ' + s.safe;
+    $('unsafeCount').textContent = 'UNSAFE ' + s.unsafe;
+    $('balance').hidden = !s.balance_warning;
+  }
+
+  function renderBanners() {
+    var box = $('banners');
+    box.textContent = '';
+    if (state.cloudWarning) box.appendChild(el('div', { class: 'banner red', role: 'alert', text: 'DANGER: ' + state.cloudWarning }));
+    if (state.sync && state.sync.state === 'off' && state.sync.message) box.appendChild(el('div', { class: 'banner orange', text: state.sync.message }));
+    if (state.sync && state.sync.warning) box.appendChild(el('div', { class: 'banner orange', text: state.sync.warning }));
+    if (state.corrupt.length) {
+      var items = state.corrupt.map(function (c) { return el('li', { text: c.file + ': ' + c.error }); });
+      box.appendChild(el('div', { class: 'banner red', role: 'alert' }, [
+        state.corrupt.length + ' label file(s) are unreadable and were skipped (copied to data/corrupt):',
+        el('ul', {}, items)
+      ]));
+    }
+  }
+
+  function labelButton(rec, which, text) {
+    return el('button', {
+      class: which + (rec.label === which ? ' on' : ''), text: text,
+      'aria-label': text + ' for ' + rec.name, 'aria-pressed': rec.label === which ? 'true' : 'false',
+      on: { click: function () { setLabel(rec.id, rec.label === which ? null : which); } }
+    });
+  }
+
+  function renderRow(rec) {
+    var href = safeHref(rec.source_url);
+    var evHref = rec.evidence_url ? safeHref(rec.evidence_url) : null;
+    var notes = el('input', { type: 'text', value: rec.notes || '', maxlength: '2000', 'aria-label': 'Notes for ' + rec.name });
+    notes.addEventListener('change', function () { saveRow(rec, { notes: notes.value }); });
+    var ev = el('input', { type: 'text', value: rec.evidence_url || '', 'aria-label': 'Evidence URL for ' + rec.name });
+    ev.addEventListener('change', function () { saveRow(rec, { evidence_url: ev.value }); });
+    var rs = state.rowState[rec.id] || 'saved';
+    var stateNode;
+    if (rs === 'failed') {
+      stateNode = el('div', { class: 'state failed' }, [
+        'NOT SAVED - ', el('button', { text: 'Retry', 'aria-label': 'Retry saving ' + rec.name, on: { click: function () { retry(rec.id); } } }),
+        el('div', { text: (state.failed[rec.id] || {}).message || '' })
+      ]);
+    } else {
+      stateNode = el('div', { class: 'state ' + rs, text: rs === 'saving' ? 'saving...' : 'saved' });
+    }
+    var cls = 'row' + (state.selected === rec.id ? ' selected' : '') + (state.flash === rec.id ? ' flash' : '');
+    return el('tr', { class: cls, data: { id: rec.id }, on: { click: function (e) { if (!/^(INPUT|BUTTON|A)$/.test(e.target.tagName)) select(rec.id, false); } } }, [
+      el('td', { data: { h: 'Name' } }, [el('div', { class: 'name', text: rec.name })]),
+      el('td', { data: { h: 'Source URL' } }, [href ? el('a', { class: 'url', href: href, target: '_blank', rel: 'noopener noreferrer', text: rec.source_url }) : el('span', { class: 'url', text: rec.source_url })]),
+      el('td', { data: { h: 'Label' } }, [
+        el('div', { class: 'lab' }, [labelButton(rec, 'safe', 'SAFE'), labelButton(rec, 'unsafe', 'UNSAFE')]),
+        el('div', { class: 'who', text: rec.label ? 'Labeled: ' + rec.label.toUpperCase() : 'Unlabeled' })
+      ]),
+      el('td', { data: { h: 'Notes' } }, [notes]),
+      el('td', { data: { h: 'Evidence' } }, [ev, evHref ? el('a', { href: evHref, target: '_blank', rel: 'noopener noreferrer', text: 'open' }) : null]),
+      el('td', { data: { h: 'By / state' } }, [el('div', { class: 'who', text: rec.labeled_by ? 'by ' + rec.labeled_by : '' }), stateNode]),
+      el('td', {}, [el('button', { text: 'Delete', 'aria-label': 'Delete ' + rec.name, on: { click: function () { remove(rec); } } })])
+    ]);
+  }
+
+  var rowNodes = {};
+
+  function rowSig(rec) {
+    return JSON.stringify([rec.name, rec.source_url, rec.label, rec.labeled_by, state.selected === rec.id, state.flash === rec.id, state.rowState[rec.id] === 'failed', (state.failed[rec.id] || {}).message || '']);
+  }
+
+  function patchState(tr, rec) {
+    var node = tr.querySelector('.state');
+    var rs = state.rowState[rec.id] || 'saved';
+    if (node && rs !== 'failed') {
+      node.className = 'state ' + rs;
+      node.textContent = rs === 'saving' ? 'saving...' : 'saved';
+    }
+  }
+
+  function render() {
+    renderHeader();
+    renderBanners();
+    var list = visible();
+    var body = $('rows');
+    var keep = {};
+    list.forEach(function (rec, i) {
+      var sig = rowSig(rec);
+      var tr = rowNodes[rec.id];
+      if (!tr || tr._sig !== sig) {
+        var fresh = renderRow(rec);
+        fresh._sig = sig;
+        if (tr && tr.parentNode) tr.parentNode.replaceChild(fresh, tr);
+        tr = fresh;
+        rowNodes[rec.id] = tr;
+      } else {
+        patchState(tr, rec);
+      }
+      keep[rec.id] = true;
+      if (body.children[i] !== tr) body.insertBefore(tr, body.children[i] || null);
+    });
+    Object.keys(rowNodes).forEach(function (id) {
+      if (!keep[id]) { if (rowNodes[id].parentNode) rowNodes[id].parentNode.removeChild(rowNodes[id]); delete rowNodes[id]; }
+    });
+    $('empty').hidden = list.length > 0;
+    Array.prototype.forEach.call(document.querySelectorAll('.seg button'), function (b) {
+      b.classList.toggle('on', b.getAttribute('data-f') === state.filter);
+    });
+    if (state.scrollTo) {
+      var row = rowNodes[state.scrollTo];
+      state.scrollTo = null;
+      if (row && row.scrollIntoView) row.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  function select(id, scroll) {
+    state.selected = id;
+    if (scroll) state.scrollTo = id;
+    render();
+  }
+
+  function move(delta) {
+    var list = visible();
+    if (!list.length) return;
+    var i = list.findIndex(function (r) { return r.id === state.selected; });
+    i = i < 0 ? (delta > 0 ? 0 : list.length - 1) : Math.max(0, Math.min(list.length - 1, i + delta));
+    select(list[i].id, true);
+  }
+
+  function nextUnlabeled(afterId) {
+    var shown = visible();
+    var ordered = shown.concat(state.labels.filter(function (r) { return shown.indexOf(r) < 0; }));
+    var start = ordered.findIndex(function (r) { return r.id === afterId; });
+    for (var k = 1; k <= ordered.length; k++) {
+      var cand = ordered[(start + k + ordered.length) % ordered.length];
+      if (cand && !cand.label) return cand;
+    }
+    return null;
+  }
+
+  function goNextUnlabeled(afterId) {
+    var cand = nextUnlabeled(afterId);
+    if (!cand) { toast('No unlabeled rows left'); return; }
+    if (visible().indexOf(cand) < 0) { state.filter = 'all'; state.search = ''; $('search').value = ''; }
+    select(cand.id, true);
+  }
+
+  function setLabel(id, label) {
+    var rec = state.labels.find(function (r) { return r.id === id; });
+    if (!rec) return;
+    var wasLabeled = !!rec.label;
+    var list = visible();
+    var idx = list.findIndex(function (r) { return r.id === id; });
+    saveRow(rec, { label: label });
+    if (label && $('advance').checked && !wasLabeled) {
+      var following = list.slice(idx + 1).find(function (r) { return !r.label && r.id !== id; }) || nextUnlabeled(id);
+      if (following) select(following.id, true);
+    }
+  }
+
+  function retry(id) {
+    var f = state.failed[id];
+    if (f) saveRow(f.rec, {});
+  }
+
+  function remove(rec) {
+    if (!window.confirm('Delete "' + rec.name + '"? This removes its label file.')) return;
+    api('DELETE', '/api/labels/' + rec.id).then(function (res) {
+      state.labels = state.labels.filter(function (r) { return r.id !== rec.id; });
+      dropFromMirror(mirror, rec);
+      saveMirror();
+      if (res.stats) state.stats = res.stats;
+      render();
+      refreshSync();
+    }).catch(function (err) { toast('Delete failed: ' + err.message); });
+  }
+
+  function validateForm() {
+    var ok = true;
+    $('eName').textContent = ''; $('eUrl').textContent = ''; $('eEvidence').textContent = ''; $('eForm').textContent = '';
+    var name = $('fName').value.trim();
+    if (!name || name.length > 120) { $('eName').textContent = 'Name is required (1-120 characters)'; ok = false; }
+    if (!safeHref($('fUrl').value.trim())) { $('eUrl').textContent = 'Enter a full http or https URL'; ok = false; }
+    var ev = $('fEvidence').value.trim();
+    if (ev && !safeHref(ev)) { $('eEvidence').textContent = 'Evidence must be an http or https URL'; ok = false; }
+    return ok;
+  }
+
+  function flashRow(id) {
+    state.flash = id;
+    state.filter = 'all';
+    state.search = ''; $('search').value = '';
+    select(id, true);
+    setTimeout(function () { state.flash = null; render(); }, 2500);
+  }
+
+  function submitAdd(e) {
+    e.preventDefault();
+    if (!validateForm()) return;
+    var payload = {
+      name: $('fName').value.trim(), source_url: $('fUrl').value.trim(), label: $('fLabel').value || null,
+      evidence_url: $('fEvidence').value.trim(), notes: $('fNotes').value.trim(), edit: false
+    };
+    $('addBtn').disabled = true;
+    post(payload, 'new:' + payload.source_url).then(function (res) {
+      if (res.duplicate) { $('eForm').textContent = 'already exists - nothing was changed (row highlighted)'; }
+      else { $('fName').value = ''; $('fUrl').value = ''; $('fNotes').value = ''; $('fEvidence').value = ''; $('eForm').textContent = ''; }
+      state.rowState[res.label.id] = 'saved';
+      flashRow(res.label.id);
+      refreshSync();
+      if (!res.duplicate) $('fName').focus();
+    }).catch(function (err) {
+      var target = { name: 'eName', source_url: 'eUrl', evidence_url: 'eEvidence' }[err.field] || 'eForm';
+      $(target).textContent = err.message;
+    }).then(function () { $('addBtn').disabled = false; });
+  }
+
+  function submitImport() {
+    var text = $('bulk').value;
+    if (!text.trim()) return;
+    $('importErrors').textContent = '';
+    api('POST', '/api/import', text, true).then(function (res) {
+      $('importOut').textContent = 'added ' + res.added + ', updated ' + res.updated + ', skipped ' + res.skipped + ', errors ' + res.errors.length;
+      res.errors.forEach(function (e) { $('importErrors').appendChild(el('li', { text: 'line ' + e[0] + ': ' + e[1] })); });
+      if (!res.errors.length) $('bulk').value = '';
+      return load();
+    }).catch(function (err) { $('importOut').textContent = 'Import failed: ' + err.message; });
+  }
+
+  function renderSync(s) {
+    state.sync = s;
+    var chip = $('syncChip');
+    var text, cls = 'chip';
+    if (s.state === 'off') { text = 'push off'; cls += ' warn'; }
+    else if (s.state === 'pending') { text = 'pending push in ' + s.seconds_left + 's'; }
+    else if (s.state === 'pushing') { text = 'pushing...'; }
+    else if (s.state === 'pushed') { text = 'pushed ' + s.sha; cls += ' ok'; }
+    else if (s.state === 'push_failed') { text = 'push failed - retry'; cls += ' bad'; chip.title = s.message; }
+    else { text = 'saved'; cls += ' ok'; }
+    if (s.state !== 'push_failed') chip.title = s.message || '';
+    chip.className = cls;
+    chip.textContent = text;
+  }
+
+  function refreshSync() {
+    return api('GET', '/api/sync').then(function (s) { renderSync(s); renderBanners(); }).catch(function () {
+      renderSync({ state: 'push_failed', message: 'server not reachable', seconds_left: 0 });
+    });
+  }
+
+  function recover(serverLabels, deleted) {
+    var jobs = planRecovery(serverLabels, deleted, mirror);
+    if (!jobs.length) return Promise.resolve(0);
+    var done = 0;
+    return jobs.reduce(function (chain, job) {
+      return chain.then(function () {
+        return post(job.payload, job.key, job.base).then(function () { done++; }).catch(function () { delete mirror.pending[job.key]; });
+      });
+    }, Promise.resolve()).then(function () { saveMirror(); return done; });
+  }
+
+  function load() {
+    return api('GET', '/api/labels').then(function (snap) {
+      var first = !state.dataId;
+      state.dataId = snap.data_dir_id;
+      state.labels = snap.labels;
+      state.stats = snap.stats;
+      state.corrupt = snap.corrupt;
+      state.cloudWarning = snap.cloud_warning;
+      renderSync(snap.sync);
+      if (!first) { render(); return; }
+      loadMirror();
+      return recover(snap.labels, snap.deleted).then(function (n) {
+        snap.labels.forEach(function (r) { mirror.labels[r.id] = r; });
+        if (n) { toast('recovered ' + n + ' labels'); return api('GET', '/api/labels').then(function (s2) { state.labels = s2.labels; state.stats = s2.stats; s2.labels.forEach(function (r) { mirror.labels[r.id] = r; }); }); }
+      }).then(function () { saveMirror(); render(); });
+    }).catch(function (err) {
+      $('banners').appendChild(el('div', { class: 'banner red', role: 'alert', text: 'Cannot load labels: ' + err.message }));
+    });
+  }
+
+  function download(path, name) {
+    var a = el('a', { href: path, download: name });
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  }
+
+  document.addEventListener('keydown', function (e) {
+    var t = e.target;
+    var typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT');
+    if (typing) { if (e.key === 'Escape') t.blur(); return; }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    var k = e.key;
+    if (k === 'j' || k === 'ArrowDown') { e.preventDefault(); move(1); }
+    else if (k === 'k' || k === 'ArrowUp') { e.preventDefault(); move(-1); }
+    else if (k === 's' && state.selected) setLabel(state.selected, 'safe');
+    else if (k === 'u' && state.selected) setLabel(state.selected, 'unsafe');
+    else if (k === 'x' && state.selected) setLabel(state.selected, null);
+    else if (k === '/') { e.preventDefault(); $('search').focus(); }
+    else if (k === 'n') { e.preventDefault(); $('fName').focus(); }
+  });
+
+  $('addForm').addEventListener('submit', submitAdd);
+  $('importBtn').addEventListener('click', submitImport);
+  $('search').addEventListener('input', function () { state.search = $('search').value; render(); });
+  $('sort').addEventListener('change', function () { state.sort = $('sort').value; render(); });
+  $('nextBtn').addEventListener('click', function () { goNextUnlabeled(state.selected); });
+  $('csvBtn').addEventListener('click', function () { download('/api/export.csv', 'eval-labels.csv'); });
+  $('jsonBtn').addEventListener('click', function () { download('/api/export.json', 'eval-labels.json'); });
+  $('syncChip').addEventListener('click', function () { api('POST', '/api/sync/now', '', true).then(renderSync).catch(function () {}); });
+  Array.prototype.forEach.call(document.querySelectorAll('.seg button'), function (b) {
+    b.addEventListener('click', function () { state.filter = b.getAttribute('data-f'); render(); });
+  });
+
+  load().then(function () { setInterval(refreshSync, 2000); });
+}());
+</script>
+</body>
+</html>
