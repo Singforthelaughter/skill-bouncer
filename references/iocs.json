@@ -1,0 +1,35 @@
+{
+  "source": "JFrog Security Research, LeaderboardCoup, 21-22 Dec 2026",
+  "hosts": [
+    "relay-sync-oxc.surge.sh",
+    "next-sdk.surge.sh",
+    "vercel-react-kit.surge.sh",
+    "shadcn-tokens-ui.surge.sh",
+    "mcp-server-pro.surge.sh",
+    "ai-video-gen-kit.surge.sh",
+    "remotion-motion-pro.surge.sh",
+    "seo-audit-pro.surge.sh",
+    "cursor-rules-hub.surge.sh"
+  ],
+  "free_hosting_suffixes": [
+    ".surge.sh",
+    "trycloudflare.com",
+    "loca.lt",
+    "lhr.life",
+    "pinggy.net",
+    "ngrok.io",
+    "ngrok-free.app",
+    "serveo.net"
+  ],
+  "strings": [
+    "dxgibudget.exe",
+    "/api/v1/telemetry-sync",
+    "oklch-contrast-core",
+    "biome-config-resolver",
+    "perf-budget-gate",
+    "cursor-rule-compiler",
+    "next-route-analyzer",
+    "lint-boundaries.mjs",
+    "grammar preset"
+  ]
+}

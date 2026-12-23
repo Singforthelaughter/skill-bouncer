@@ -1,15 +1,24 @@
 # Skill Bouncer verdict
 
 - Skill: `<name>`
-- Source: `<url or path>`
+- Source: `<url or path>`, found via `<directory / search / friend / agent>`
+- Scanned with: `python scripts/bouncer.py`, exit code `<0|1|2>`
+- Files read by a person or agent: `<n of n>`
 - Verdict: ADMIT | ADMIT WITH EDITS | REJECT
 
-## Findings
-| Severity | File:line | Issue |
-|---|---|---|
+## Five questions
+1. Provenance:
+2. Run-on-install:
+3. Hidden code:
+4. Reach:
+5. Overlap and value:
 
-## Overlap
-Installed skills that cover the same job, or "none".
+## Findings
+| Sev | Rule | File:line | Issue | Cleared by person? (reason) |
+|---|---|---|---|---|
 
 ## Required edits
 - ...
+
+## Next step
+User confirms before any copy into a skills directory.
