@@ -8,11 +8,12 @@ Entry file for any agent. Read this, then `SKILL.md`.
 - `scripts/bouncer.py`: the scanner. Standard-library Python. Never runs candidate code.
 - `scripts/provenance.py`: creator and repo checks over the GitHub API.
 - `scripts/deps.py`: dependency checks over OSV.dev, npm and PyPI.
+- `scripts/_net.py`: shared fetch (host allowlist, safe redirects), output cleaning and the exit-3 guard for the two network scripts.
 - `references/threat-model.md`: how malicious skills get in, and five questions to ask.
 - `references/rules.md`: every scanner, provenance and dependency rule, with its severity.
 - `references/iocs.json`: known-bad hosts and strings.
 - `references/verdict-template.md`: report format.
-- `tests/test_bouncer.py`, `tests/test_provenance.py`, `tests/test_deps.py`: behaviour tests, one `test_REG_*` per attack tell.
+- `tests/test_bouncer.py`, `tests/test_provenance.py`, `tests/test_deps.py`, `tests/test_net.py`: behaviour tests, one `test_REG_*` per attack tell.
 
 ## Task routing
 

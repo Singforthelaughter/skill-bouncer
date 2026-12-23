@@ -35,7 +35,7 @@ One row per rule in `scripts/bouncer.py`. Every row has a `test_REG_*` test in `
 
 ## Provenance rules
 
-One row per rule in `scripts/provenance.py`. Tests in `tests/test_provenance.py`. Exit codes as the scanner: 0 none, 1 medium, 2 high, 3 no check ran.
+One row per rule in `scripts/provenance.py`. Tests in `tests/test_provenance.py`. Exit codes as the scanner: 0 none, 1 medium, 2 high, 3 no check ran. Both network scripts share `scripts/_net.py` (tests in `tests/test_net.py`): it follows redirects only over https to `api.github.com`, `api.osv.dev`, `registry.npmjs.org` and `pypi.org`, and sends `GITHUB_TOKEN` in a header that never rides a redirect.
 
 | ID | Sev | Tell | Where the tell comes from |
 |---|---|---|---|
@@ -49,6 +49,9 @@ One row per rule in `scripts/provenance.py`. Tests in `tests/test_provenance.py`
 | P008 | low | Archived, or no push in 365 days | abandoned |
 | P009 | low | Under 10 stars and no release or tag | no track record |
 | P010 | medium | Owner has 0 followers and under 3 public repos | throwaway account |
+| P011 | medium | Issues are disabled (`has_issues` false, or the issues endpoint returns 410): no public security reports can exist | silenced reports |
+
+P007 does not fire when the license id is `NOASSERTION` (a license is present but unrecognised). A SECURITY.md is looked for in the root, `.github/` and `docs/`. Prereleases count as releases. Optional lookups (contributors, releases, tags, issues, SECURITY.md) that GitHub refuses with a 403 that is not a rate limit are listed as "not checked" gaps and the run continues. A real rate limit, or a failure on the repo or owner lookup, is exit 3.
 
 ## Dependency rules
 
@@ -56,22 +59,26 @@ One row per rule in `scripts/deps.py`. Tests in `tests/test_deps.py`. Data from 
 
 | ID | Sev | Tell | Where the tell comes from |
 |---|---|---|---|
-| D001 | high | `MAL-` advisory, or package missing from its registry | malicious or invented package |
+| D001 | high | `MAL-` advisory (also on a query by name alone, when the version is not exact), or package missing from its registry | malicious or invented package |
 | D002 | high | Known vulnerability rated CRITICAL or HIGH | OSV `database_specific.severity` |
 | D003 | medium | Any other known vulnerability, or one with no severity | OSV |
 | D004 | high/med | Package first published under 7 days ago (high) or under 30 days ago (medium) | fresh package |
 | D005 | medium | `preinstall`, `install` or `postinstall` script | runs on install |
-| D006 | medium | Library imported in code but not declared in any manifest | hidden helper |
-| D007 | medium | Dependency from a git URL, http URL, `github:` or a file path | bypasses the registry |
+| D006 | medium | Library imported in code but not declared in any manifest, with or without a manifest. Fires for every undeclared import, so a skill with code and no manifest exits 1 | hidden helper |
+| D007 | medium | Dependency that bypasses the registry: git, ssh, http or file URL, `github:`, `gitlab:`, `bitbucket:`, `gist:`, `link:`, `workspace:`, `user/repo` shorthand, `.tgz`, an `npm:` alias; or a requirements line that sets `--index-url`, `--extra-index-url`, `-i`, `--find-links`, `-f` or `--trusted-host` (dependency confusion) | bypasses the registry |
 | D008 | low | Unpinned or open range (`*`, `latest`, `>=` only) | can change after review |
-| D009 | medium | Name one edit away from a popular package | typosquat |
+| D009 | medium | Name one edit away from a popular package of the same ecosystem (separate npm and PyPI lists) | typosquat |
 
-An API failure in either script is exit 3, never a clean result. A silent OSV is not proof: search the web for each library.
+Every declared package goes to OSV by name. A query without an exact version reports only `MAL-` advisories. The output section "Not checked against OSV" lists every item that was skipped or only partly checked, and why: URL and path dependencies, dependencies with no exact version, files over the read limit and files past the file cap. Each needs a manual check. For an `npm:` alias the target name is checked, not the alias. Lockfiles (v1 tree and v2/v3 `packages`) are keyed by name and version, so nested versions are all checked. A direct dependency takes its version from the top-level lock entry only.
+
+An API failure in either script is exit 3, never a clean result. Any other unexpected error (bad date, deep JSON, encrypted zip) is also exit 3, with "No check ran. Do not ADMIT on this result." on stderr. A silent OSV is not proof: search the web for each library.
+
+Text output prints every string from the candidate or from a remote service as one line, with control characters and ANSI codes removed and long values cut at 160 characters. `--json` keeps the full values.
 
 ## Verdict from findings
 
 - Any high finding, from the scanner or a P or D rule: REJECT, unless a person clears that finding by name.
-- Medium findings, no high: REVIEW. A person reads each one in context.
+- Medium findings, no high: REVIEW. A person reads each one in context. A medium finding the person clears (names it and writes the reason in the verdict) no longer blocks ADMIT. See Verdicts in `SKILL.md`.
 - No medium or high (low only, or none): CLEAN-BY-SCAN. Still read every file.
 
 ## Limits
