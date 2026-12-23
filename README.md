@@ -7,6 +7,14 @@ Why: on 21 Dec 2026 JFrog found about 10,000 malicious skills pushed to the top 
 ## Use
 
 ```
+python scripts/vet.py path/to/candidate-skill-or-zip --repo <github-url> --installed ~/.claude/skills --out vet-out
+```
+
+`vet.py` runs every check in a fixed order (scanner, provenance, dependencies, repo cross-checks) and computes the verdict in code: exit 0 ADMIT, 1 REVIEW, 2 REJECT, 3 no verdict. It writes `verdict.json` (byte-identical for the same input) and `verdict.md`. What code cannot decide is listed as three open items (O001 creator web search, O002 read every file, O003 reviews and discussions). Anything a check could not look at is a V020 finding, and a check that did not run is a V000 finding. ADMIT needs every step to have run: with no repository (V001, not clearable) provenance is skipped and the verdict stays REVIEW until you pass `--repo` with the repository you were given. `vet.py` also checks that the candidate files exist in that repository (V019) and flags a repository chosen from the candidate's own text (V002). A person clears findings and open items in a `clearances.json` file (`--clear`), each tied to one fingerprint, then runs `vet.py` again. See `SKILL.md`.
+
+The scanner also runs alone:
+
+```
 python scripts/bouncer.py path/to/candidate-skill-or-zip --installed ~/.claude/skills
 ```
 
@@ -15,11 +23,11 @@ Exit 0: nothing medium or high. Exit 1: review. Exit 2: reject. Exit 3: bad usag
 Then check where it came from and what it pulls in:
 
 ```
-python scripts/provenance.py https://github.com/owner/repo --expect-name skill-name
+python scripts/provenance.py <github-url-or-owner/repo> --expect-name skill-name
 python scripts/deps.py path/to/candidate-skill-or-zip
 ```
 
-Both need Python 3.8+ and network access to `api.github.com`, `api.osv.dev`, `registry.npmjs.org` and `pypi.org` (redirects to any other host are refused). `provenance.py` reads the GitHub API (set `GITHUB_TOKEN` to avoid rate limits). `deps.py` reads manifests and asks OSV.dev, npm and PyPI, and prints a "Not checked against OSV" section for anything it could not look up. Both use the same exit codes, and exit 3 means no check ran, including after any unexpected error. A file the scripts could not fully read never reads as clean: B023 and D010 flag it, and a run that resolved nothing but skipped something exits 1 with D011, not 0. Stars, installs and reviews can be faked, so the web-search creator check in `SKILL.md` is still required. Then follow `SKILL.md` (read every file, answer five questions, write the verdict).
+Both need Python 3.8+ and network access to `api.github.com`, `api.osv.dev`, `registry.npmjs.org` and `pypi.org` (redirects to any other host are refused). `provenance.py` reads the GitHub API (set `GITHUB_TOKEN` to avoid rate limits). `deps.py` reads manifests and asks OSV.dev, npm and PyPI, and prints a "Not checked against OSV" section for anything it could not look up. Both use the same exit codes, and exit 3 means no check ran, including after any unexpected error. A file the scripts could not fully read never reads as clean: B023 and D010 flag it, and a run that resolved nothing but skipped something exits 1 with D011, not 0. Stars, installs and reviews can be faked, so the web-search creator check in `SKILL.md` is still required. Then follow `SKILL.md`.
 
 ## Install the skill
 
@@ -37,12 +45,13 @@ Copy this folder into your agent's skills directory:
 - `scripts/bouncer.py`: the scanner.
 - `scripts/provenance.py`: creator and repo checks over the GitHub API.
 - `scripts/deps.py`: dependency checks over OSV.dev, npm and PyPI.
-- `scripts/_net.py`: shared fetch (host allowlist, safe redirects), output cleaning and the exit-3 guard for the two network scripts.
+- `scripts/vet.py`: the orchestrator. Runs the three scripts as libraries, adds the V cross-checks and the O open items, and computes the verdict.
+- `scripts/_net.py`: shared fetch (host allowlist, safe redirects), output cleaning and the exit-3 guard for the three network scripts (`provenance.py`, `deps.py`, `vet.py`).
 - `references/threat-model.md`: how malicious skills get in, and five questions to ask.
 - `references/rules.md`: every scanner, provenance and dependency rule, with its severity.
 - `references/iocs.json`: known-bad hosts and strings.
-- `references/verdict-template.md`: report format.
-- `tests/test_bouncer.py`, `tests/test_provenance.py`, `tests/test_deps.py`, `tests/test_net.py`: behaviour tests, one `test_REG_*` per attack tell.
+- `references/verdict-template.md`: report format, filled by code.
+- `tests/test_bouncer.py`, `tests/test_provenance.py`, `tests/test_deps.py`, `tests/test_net.py`, `tests/test_vet.py`: behaviour tests, one `test_REG_*` per attack tell.
 
 ## Rules for any agent working in this repo
 
@@ -53,7 +62,7 @@ Copy this folder into your agent's skills directory:
 ## Contribute
 
 1. Branch from `main`. Never commit to `main` directly.
-2. New attack tell: add the rule in `scripts/bouncer.py`. Add a `test_REG_*` test in `tests/test_bouncer.py` that fails without the rule. Add a row in `references/rules.md`. Provenance and dependency rules follow the same pattern in `scripts/provenance.py` or `scripts/deps.py` and their test files. List any new host or file name in `references/iocs.json`. All or none.
+2. New attack tell: add the rule in `scripts/bouncer.py`. Add a `test_REG_*` test in `tests/test_bouncer.py` that fails without the rule. Add a row in `references/rules.md`. Provenance, dependency and cross-check rules follow the same pattern in `scripts/provenance.py`, `scripts/deps.py` or `scripts/vet.py` and their test files. List any new host or file name in `references/iocs.json`. All or none.
 3. Run the tests (below). Open a pull request and merge it once the tests pass.
 
 ## Test
@@ -76,6 +85,6 @@ Findings carry a rule ID, severity, file and line. Any high finding means REJECT
 
 ## What it does not do
 
-It cannot prove a skill is safe. It matches text patterns and known indicators. A person reads the files and decides.
+It cannot prove a skill is safe. It matches text patterns and known indicators. A person reads the files and decides: `vet.py` blocks ADMIT until a person clears the open items.
 
 MIT licence. Threat research: [JFrog LeaderboardCoup](https://research.jfrog.com/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/).

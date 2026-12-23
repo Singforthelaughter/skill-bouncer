@@ -17,6 +17,8 @@ Source: JFrog Security Research, "LeaderboardCoup", 21-22 Dec 2026 (https://rese
 
 Lesson from the authors: the tells are in the skill before anything runs. Check before install, never after.
 
+`scripts/vet.py` runs the checks that code can do and lists the rest as open items (`references/rules.md`). The questions below are what a person still answers.
+
 ## Five questions (answer all, every time)
 
 1. **Provenance.** Who published it, where, and since when? Free static host, tunnel host, brand-new repo or account, or a repo with a sudden jump in stars or installs: raise suspicion. Does the name copy a famous skill? Compare with the real source. Stars, installs and reviews can be faked, so cross-check them with `scripts/provenance.py`, a web search of the creator and the skill name, the creator's other repos, and links in both directions between the skill and the creator.

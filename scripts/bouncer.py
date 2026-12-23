@@ -166,14 +166,20 @@ def scan_tree(root, installed):
     return files, out
 
 
+def frontmatter(skill_md):
+    m = re.match(r"---\r?\n(.*?)\r?\n---", skill_md, re.S)
+    if not m:
+        return None
+    return dict(re.findall(r"^([A-Za-z_-]+):\s*(.*)$", m.group(1), re.M))
+
+
 def check_structure(skill_md, installed):
     out = []
     if skill_md is None:
         return [finding("B020", "high", "No SKILL.md at the skill root", "SKILL.md", 0, "")]
-    m = re.match(r"---\r?\n(.*?)\r?\n---", skill_md, re.S)
-    if not m:
+    fm = frontmatter(skill_md)
+    if fm is None:
         return [finding("B020", "medium", "SKILL.md has no YAML frontmatter", "SKILL.md", 1, "")]
-    fm = dict(re.findall(r"^([A-Za-z_-]+):\s*(.*)$", m.group(1), re.M))
     name, desc = fm.get("name", "").strip(), fm.get("description", "").strip().strip("\"'")
     if not name or not desc:
         out.append(finding("B020", "medium", "Frontmatter needs both name and description", "SKILL.md", 1, str(fm)[:100]))
