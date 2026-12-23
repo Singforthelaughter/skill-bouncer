@@ -5,6 +5,7 @@ Usage:  python scripts/bouncer.py <skill-dir-or-zip> [--json] [--installed DIR .
 Exit:   0 = no findings at medium or above (still read it yourself)
         1 = medium findings: review each one
         2 = high findings: REJECT unless a human clears each finding
+        3 = bad usage or target is not a folder or zip
 
 It NEVER executes, imports or installs anything from the candidate. It only reads bytes.
 """
@@ -199,11 +200,18 @@ def unpack_zip(path, dest):
 
 def verdict(findings):
     top = max((SEV[f["severity"]] for f in findings), default=-1)
-    return {2: "REJECT", 1: "REVIEW", 0: "REVIEW", -1: "CLEAN-BY-SCAN"}[top], {2: 2, 1: 1, 0: 0, -1: 0}[top]
+    return {2: "REJECT", 1: "REVIEW", 0: "CLEAN-BY-SCAN", -1: "CLEAN-BY-SCAN"}[top], {2: 2, 1: 1, 0: 0, -1: 0}[top]
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        print(f"{self.prog}: error: {message}", file=sys.stderr)
+        sys.exit(3)
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = Parser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("target")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--installed", nargs="*", default=[], help="skills directories to check for name clashes")
