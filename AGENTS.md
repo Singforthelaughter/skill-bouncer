@@ -14,6 +14,8 @@ Entry file for any agent. Read this, then `SKILL.md`.
 - `references/iocs.json`: known-bad hosts and strings.
 - `references/verdict-template.md`: report format.
 - `tests/test_bouncer.py`, `tests/test_provenance.py`, `tests/test_deps.py`, `tests/test_net.py`: behaviour tests, one `test_REG_*` per attack tell.
+- `eval/`: local labeling UI that builds the human ground truth for evaluating the scanner. `server.py` (HTTP app and CLI), `store.py` (one JSON file per label), `gitsync.py` (auto commit and push to `eval-labels`), `static/index.html` (UI), `data/labels/` (the labels), `README.md` (how to run it).
+- `tests/test_eval_store.py`, `tests/test_eval_server.py`, `tests/test_eval_gitsync.py`: tests for `eval/`.
 
 ## Task routing
 

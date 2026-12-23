@@ -62,6 +62,14 @@ Copy this folder into your agent's skills directory:
 python -m unittest discover -s tests
 ```
 
+## Evaluation labels
+
+Hand-label third-party skills safe or unsafe to score the scanner. Details: `eval/README.md`.
+
+```
+python eval/server.py --open
+```
+
 ## Scanner output
 
 Findings carry a rule ID, severity, file and line. Any high finding means REJECT unless a person clears that finding by name. Medium means a person reads it in context. Low severity is shown for context and does not change the exit code. See `references/rules.md`.

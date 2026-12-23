@@ -1,0 +1,4 @@
+# Fake examples. Delete this file before real use.
+Example skill one | https://example.invalid/fake/skill-one | safe
+Example skill two | https://example.invalid/fake/skill-two | unsafe
+Example skill three | https://example.invalid/fake/skill-three |
