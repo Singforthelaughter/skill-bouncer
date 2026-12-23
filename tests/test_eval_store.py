@@ -59,15 +59,69 @@ class Upsert(StoreCase):
         self.assertFalse(created)
         records, _ = self.store.read_all()
         self.assertEqual(len(records), 1)
-        self.assertEqual((records[0]["name"], records[0]["label"]), ("a2", "safe"))
+        self.assertEqual((records[0]["name"], records[0]["label"]), ("a", None))
+        self.assertEqual(self.store.duplicates_blocked, 1)
+        rec, _ = self.store.upsert("a2", "https://www.GitHub.com/o/r.git/", "safe", edit=True)
+        self.assertEqual((rec["name"], rec["label"]), ("a2", "safe"))
+        self.assertEqual(len(self.store.read_all()[0]), 1)
+
+    def test_REG_duplicate_add_keeps_label_notes_and_evidence_and_writes_nothing(self):
+        first = self.add(1, "unsafe", notes="keep me", evidence_url="https://e.example/x", labeled_by="boon")
+        path = self.root / "labels" / (first["id"] + ".json")
+        before = path.read_bytes()
+        rec, created = self.store.upsert("other name", "https://www.github.com/o/r1/", None)
+        self.assertFalse(created)
+        self.assertEqual(rec, first)
+        self.assertEqual(path.read_bytes(), before)
         self.assertEqual(self.store.duplicates_blocked, 1)
 
     def test_record_has_the_documented_fields(self):
         rec = self.add(1, "unsafe", evidence_url="https://e.example/x", notes="n", labeled_by="boon")
         self.assertEqual(
-            sorted(rec), ["added_at", "evidence_url", "id", "label", "labeled_at", "labeled_by", "name", "notes", "source_url", "version"])
+            sorted(rec), ["added_at", "evidence_url", "id", "label", "labeled_at", "labeled_by", "name", "notes", "source_url", "updated_at", "version"])
         self.assertEqual((rec["version"], rec["labeled_by"]), (1, "boon"))
         self.assertRegex(rec["labeled_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+
+    def test_REG_updated_at_is_server_set_on_every_write_including_clear(self):
+        times = iter(["2030-01-01T00:00:01Z", "2030-01-01T00:00:02Z", "2030-01-01T00:00:03Z", "2030-01-01T00:00:04Z"])
+        original = S.now_iso
+        S.now_iso = lambda: next(times)
+        try:
+            first = self.add(1, "safe")
+            noted, _ = self.store.upsert("skill 1", "https://github.com/o/r1", "safe", notes="n", edit=True)
+            cleared, _ = self.store.upsert("skill 1", "https://github.com/o/r1", None, notes="n", edit=True)
+        finally:
+            S.now_iso = original
+        self.assertEqual(first["updated_at"], "2030-01-01T00:00:01Z")
+        self.assertEqual(noted["updated_at"], "2030-01-01T00:00:02Z")
+        self.assertEqual((cleared["label"], cleared["labeled_at"], cleared["updated_at"]), (None, None, "2030-01-01T00:00:03Z"))
+        self.assertEqual(self.store.read_all()[0][0]["updated_at"], "2030-01-01T00:00:03Z")
+
+    def test_REG_record_without_updated_at_is_read_with_added_at(self):
+        rec = self.add(1, "safe")
+        legacy = {k: v for k, v in rec.items() if k != "updated_at"}
+        (self.root / "labels" / (rec["id"] + ".json")).write_bytes(S.serialise(legacy))
+        records, corrupt = self.store.read_all()
+        self.assertEqual(corrupt, [])
+        self.assertEqual(records[0]["updated_at"], rec["added_at"])
+
+    def test_REG_deleted_ids_are_tombstoned_persisted_and_cleared_by_re_adding(self):
+        rec = self.add(1, "safe")
+        self.assertEqual(self.store.deleted_ids(), [])
+        self.store.delete(rec["id"])
+        self.assertEqual(self.store.deleted_ids(), [rec["id"]])
+        self.assertEqual(json.loads((self.root / "deleted.json").read_text(encoding="utf-8")), [rec["id"]])
+        self.assertEqual(S.Store(self.root).deleted_ids(), [rec["id"]])
+        self.assertEqual([n for n in self.root.iterdir() if n.name.startswith(S.TMP_PREFIX)], [])
+        self.add(1, "safe")
+        self.assertEqual(self.store.deleted_ids(), [])
+        self.assertEqual(json.loads((self.root / "deleted.json").read_text(encoding="utf-8")), [])
+
+    def test_REG_import_of_a_deleted_url_clears_its_tombstone(self):
+        rec = self.add(1, "safe")
+        self.store.delete(rec["id"])
+        self.store.import_lines("skill 1 | https://github.com/o/r1 | safe")
+        self.assertEqual(self.store.deleted_ids(), [])
 
     def test_unlabeled_has_null_label_and_labeled_at(self):
         rec = self.add(1)

@@ -11,6 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 from _net import sanitize  # noqa: E402
 
 PROTECTED = ("main", "master")
+HISTORY_MAX = 100
+BASE_REF = "origin/main"
 GIT_TIMEOUT = 60
 BACKOFF_FIRST = 30.0
 BACKOFF_MAX = 300.0
@@ -72,6 +74,8 @@ class GitSync:
         self.clock, self.sleep, self.wall, self.runner = clock, sleep, wall, runner
         self.history = []
         self.lock = threading.Lock()
+        self.worktree_lock = threading.Lock()
+        self.warning = ""
         self.enabled = False
         self.message = "auto-push has not been prepared"
         self._want_push = push
@@ -89,6 +93,7 @@ class GitSync:
     def _git(self, *args):
         argv = ["git"] + list(args)
         self.history.append(argv)
+        del self.history[:-HISTORY_MAX]
         env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
         try:
             return self.runner(argv, self.repo, env, GIT_TIMEOUT)
@@ -131,6 +136,13 @@ class GitSync:
                 return self._off("auto-push off: working tree not clean / not on %s. Fix: %s" % (self.branch, fix))
             if not self._switch():
                 return self._off("auto-push off: could not switch to %s. Fix: %s" % (self.branch, fix))
+        else:
+            rc, dirty, _ = self._git("status", "--porcelain", "--untracked-files=no", "--", ":(exclude)" + self.pathspec)
+            if rc != 0 or dirty.strip():
+                return self._off(
+                    "auto-push off: working tree not clean outside %s. Fix: commit or stash your changes, "
+                    "then restart this server" % self.pathspec
+                )
         self.enabled = True
         self.message = ""
         return True
@@ -152,8 +164,24 @@ class GitSync:
             self._git("fetch", "origin", self.branch)
             rc, _, _ = self._git("checkout", self.branch)
         else:
-            rc, _, _ = self._git("checkout", "-B", self.branch)
+            rc = self._create_branch()
         return rc == 0
+
+    def _create_branch(self):
+        rc, _, _ = self._git("rev-parse", "--verify", "--quiet", "refs/remotes/" + BASE_REF)
+        if rc != 0:
+            self.warning = "%s not found: the new %s branch starts from the current HEAD" % (BASE_REF, self.branch)
+        else:
+            rc, out, _ = self._git("rev-list", "--count", BASE_REF + "..HEAD")
+            if rc == 0 and out.strip() == "0":
+                rc, _, _ = self._git("checkout", "-B", self.branch, "--no-track", BASE_REF)
+                return rc
+            self.warning = (
+                "%s was created from the current HEAD, which has commits that are not in %s; "
+                "they will be pushed to %s" % (self.branch, BASE_REF, self.branch)
+            )
+        rc, _, _ = self._git("checkout", "-B", self.branch)
+        return rc
 
     def notify(self):
         with self.lock:
@@ -170,7 +198,7 @@ class GitSync:
         with self.lock:
             now = self.clock()
             base = {"branch": self.branch, "message": "", "seconds_left": 0, "sha": self._sha,
-                    "pushed_at": self._pushed_at}
+                    "pushed_at": self._pushed_at, "warning": self.warning}
             if not self.enabled:
                 base.update(state="off", message=self.message)
             elif self._state == "pushing":
@@ -225,21 +253,30 @@ class GitSync:
         current = self._need("rev-parse", "--abbrev-ref", "HEAD").strip()
         if current != self.branch or current in PROTECTED:
             raise GitError("current branch is %s, not %s; refusing to commit or push" % (current, self.branch))
-        self._need("add", "--", self.pathspec)
-        rc, _, _ = self._git("diff", "--cached", "--quiet", "--", self.pathspec)
-        if rc == 1:
-            self._check_identity()
-            labeled, total = self.counts()
-            self._need("commit", "-m", "eval: update labels (%d/%d labeled)" % (labeled, total), "--", self.pathspec)
-        elif rc != 0:
-            raise GitError("git diff failed with exit code %d" % rc)
+        labeled, total = self.counts()
+        with self.worktree_lock:
+            self._need("add", "--", self.pathspec)
+            rc, _, _ = self._git("diff", "--cached", "--quiet", "--", self.pathspec)
+            if rc == 1:
+                self._check_identity()
+                self._need("commit", "-m", "eval: update labels (%d/%d labeled)" % (labeled, total), "--", self.pathspec)
+            elif rc != 0:
+                raise GitError("git diff failed with exit code %d" % rc)
         rc, out, err = self._git("push", "origin", self.branch)
         if rc != 0:
             low = (out + err).lower()
             if "rejected" in low and ("non-fast-forward" in low or "fetch first" in low):
-                rc, out, err = self._git("pull", "--rebase", "origin", self.branch)
+                with self.worktree_lock:
+                    rc = 1
+                    try:
+                        rc, out, err = self._git("pull", "--rebase", "origin", self.branch)
+                    finally:
+                        if rc != 0:
+                            try:
+                                self._git("rebase", "--abort")
+                            except GitError:
+                                pass
                 if rc != 0:
-                    self._git("rebase", "--abort")
                     raise GitError("git pull --rebase failed: %s" % redact(err or out))
                 rc, out, err = self._git("push", "origin", self.branch)
             if rc != 0:

@@ -105,6 +105,7 @@ class GitCase(unittest.TestCase):
     def make_store(self, sync, repo=None):
         store = S.Store((repo or self.clone) / "eval" / "data", on_write=sync.notify)
         sync.counts = lambda: (store.stats()["labeled"], store.stats()["total"])
+        sync.worktree_lock = store.lock
         return store
 
     def ready(self, **kw):
@@ -181,6 +182,49 @@ class BranchPolicy(GitCase):
         self.assertTrue(sync.prepare(), sync.message)
         self.assertNotIn("-B", [a for argv in sync.history for a in argv])
         self.assertTrue((self.clone / "eval" / "data" / "labels" / "x.txt").exists())
+
+    def test_REG_new_branch_starts_from_origin_main_not_a_stale_head(self):
+        other = self.make_clone("other")
+        (other / "newer.txt").write_text("x", encoding="utf-8")
+        run(other, "add", "newer.txt")
+        run(other, "commit", "-m", "newer")
+        run(other, "push", "origin", "main")
+        run(self.clone, "fetch", "origin")
+        stale = run(self.clone, "rev-parse", "HEAD")
+        sync = self.make_sync()
+        self.assertTrue(sync.prepare(), sync.message)
+        self.assertEqual(run(self.clone, "rev-parse", BRANCH), run(self.clone, "rev-parse", "origin/main"))
+        self.assertNotEqual(run(self.clone, "rev-parse", BRANCH), stale)
+        self.assertEqual(sync.status()["warning"], "")
+
+    def test_REG_local_unpushed_commits_are_not_dropped_and_a_warning_is_shown(self):
+        run(self.clone, "checkout", "-b", "feature")
+        (self.clone / "wip.txt").write_text("wip", encoding="utf-8")
+        run(self.clone, "add", "wip.txt")
+        run(self.clone, "commit", "-m", "wip")
+        head = run(self.clone, "rev-parse", "HEAD")
+        sync = self.make_sync()
+        self.assertTrue(sync.prepare(), sync.message)
+        self.assertEqual(run(self.clone, "rev-parse", BRANCH), head)
+        self.assertIn("origin/main", sync.status()["warning"])
+
+    def test_REG_starting_on_the_push_branch_with_a_dirty_tree_disables_push(self):
+        run(self.clone, "checkout", "-B", BRANCH)
+        (self.clone / "README.md").write_text("dirty-tree", encoding="utf-8")
+        sync = self.make_sync()
+        self.assertFalse(sync.prepare())
+        self.assertEqual(sync.status()["state"], "off")
+        self.assertIn("working tree not clean", sync.status()["message"])
+
+    def test_dirty_label_files_alone_do_not_disable_push_on_the_push_branch(self):
+        run(self.clone, "checkout", "-B", BRANCH)
+        (self.clone / "eval" / "data" / "labels" / ".gitkeep").write_text("changed", encoding="utf-8")
+        sync = self.make_sync()
+        self.assertTrue(sync.prepare(), sync.message)
+
+    def test_REG_temp_files_are_gitignored(self):
+        lines = (Path(__file__).resolve().parent.parent / ".gitignore").read_text(encoding="utf-8").split()
+        self.assertIn("eval/data/labels/.tmp-*", lines)
 
     def test_repo_without_origin_disables_push(self):
         run(self.clone, "remote", "remove", "origin")
@@ -292,6 +336,64 @@ class Push(GitCase):
         self.assertEqual(run(self.remote, "rev-parse", BRANCH), run(self.clone, "rev-parse", "HEAD"))
         names = run(self.remote, "ls-tree", "-r", "--name-only", BRANCH).split()
         self.assertEqual(len([n for n in names if n.endswith(".json")]), 3)
+
+    def diverge(self, sync, store):
+        store.upsert("a", "https://a.example/1", "safe")
+        self.clock.advance(8)
+        sync.tick()
+        other = self.make_clone("other")
+        run(other, "fetch", "origin")
+        run(other, "checkout", "-B", BRANCH, "origin/" + BRANCH)
+        S.Store(other / "eval" / "data").upsert("theirs", "https://a.example/2", "unsafe")
+        run(other, "add", "eval/data/labels")
+        run(other, "commit", "-m", "theirs")
+        run(other, "push", "origin", BRANCH)
+        store.upsert("mine", "https://a.example/3", "safe")
+        self.clock.advance(8)
+
+    def test_REG_worktree_git_commands_hold_the_store_lock(self):
+        held = {}
+        holder = {}
+
+        def runner(argv, cwd, env, timeout):
+            if argv[1] in ("add", "commit", "pull", "rebase"):
+                held.setdefault(argv[1], []).append(holder["store"].lock.locked())
+            return gitsync.subprocess_runner(argv, cwd, env, timeout)
+
+        sync = self.make_sync(runner=runner)
+        self.assertTrue(sync.prepare(), sync.message)
+        store = holder["store"] = self.make_store(sync)
+        self.diverge(sync, store)
+        sync.tick()
+        self.assertEqual(sync.status()["state"], "pushed", sync.status())
+        for verb in ("add", "commit", "pull"):
+            self.assertTrue(held.get(verb) and all(held[verb]), (verb, held))
+        self.assertFalse(holder["store"].lock.locked())
+
+    def test_REG_pull_timeout_still_aborts_the_rebase_and_releases_the_lock(self):
+        holder = {}
+
+        def runner(argv, cwd, env, timeout):
+            if argv[1] == "pull":
+                raise subprocess.TimeoutExpired(argv, timeout)
+            return gitsync.subprocess_runner(argv, cwd, env, timeout)
+
+        sync = self.make_sync(runner=runner)
+        self.assertTrue(sync.prepare(), sync.message)
+        store = self.make_store(sync)
+        self.diverge(sync, store)
+        sync.tick()
+        self.assertEqual(sync.status()["state"], "push_failed")
+        self.assertIn("timed out", sync.status()["message"])
+        self.assertIn(["git", "rebase", "--abort"], sync.history)
+        self.assertFalse(store.lock.locked())
+
+    def test_REG_history_is_capped(self):
+        sync = self.make_sync(runner=lambda argv, cwd, env, timeout: (0, "", ""))
+        for n in range(250):
+            sync._git("status", str(n))
+        self.assertEqual(len(sync.history), gitsync.HISTORY_MAX)
+        self.assertEqual(sync.history[-1][-1], "249")
 
     def test_REG_failing_push_reports_sanitised_error_then_recovers_with_backoff(self):
         failing = {"on": True}

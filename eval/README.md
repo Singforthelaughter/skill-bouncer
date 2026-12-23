@@ -32,7 +32,7 @@ Options: `--port 8765`, `--open`, `--no-push`, `--push-branch eval-labels`, `--d
 
 - Top form: name, source URL, label (Safe, Unsafe or Unlabeled), notes, optional evidence URL. Press Enter or Add.
 - Bulk import: paste one skill per line as `name | url | safe`, `name | url | unsafe` or `name | url |` for unlabeled. Tabs and commas also work. Blank lines and lines starting with `#` are skipped. A blank label never clears an existing label.
-- Only http and https URLs are accepted. The URL is the identity of a skill: `HTTPS://www.GitHub.com/o/r.git/` and `https://github.com/o/r` are the same skill. Adding it again updates the existing row, the page says "already exists" and highlights it.
+- Only http and https URLs are accepted. The URL is the identity of a skill: `HTTPS://www.GitHub.com/o/r.git/` and `https://github.com/o/r` are the same skill. Adding it again through the Add form changes nothing: the existing row keeps its label, notes and evidence, the page says "already exists" and highlights it. A blank label on the Add form never clears anything. To change a row, use its label buttons or edit its notes and evidence fields.
 - `eval/data/example-import.txt` holds three fake lines on `example.invalid`. Try the import with it, then delete those rows and the file. They are not real skills.
 
 ## 4. Labelling workflow
@@ -60,7 +60,9 @@ Options: `--port 8765`, `--open`, `--no-push`, `--push-branch eval-labels`, `--d
 - Every click is a POST. The server writes the file before it answers. Each row shows "saved" or "NOT SAVED - Retry". A failed save stays on screen until you retry it.
 - Files: `eval/data/labels/<id>.json`, one per label, sorted keys, stable bytes. `<id>` is the first 12 hex characters of the SHA-1 of the normalised URL. One file per label means two people rarely touch the same file.
 - After a write the server waits 8 seconds for quiet, then runs `git add eval/data/labels`, `git commit -m "eval: update labels (<labeled>/<total> labeled)"` and `git push origin eval-labels`. It never stages anything else, never force-pushes and never commits to main or master.
-- On start the server moves a clean working tree onto `eval-labels` (creating it if needed). If the tree is not clean it leaves git alone, shows an orange banner with the command to run, and saving still works.
+- On start the server moves a clean working tree onto `eval-labels`. If the branch does not exist yet, it is created from `origin/main` when that ref exists and your current HEAD has no commits that are not in it. Otherwise it is created from the current HEAD and the page shows an orange warning, because commits that are in HEAD and not in `origin/main` will be pushed to `eval-labels`. If the tree is not clean it leaves git alone, shows an orange banner with the command to run, and saving still works. If you start already on `eval-labels` with changes outside `eval/data/labels`, push is turned off with the same banner.
+- Git commands that touch the working tree (`add`, `commit`, `pull --rebase`, `rebase --abort`) run while the label store is locked, so a save waits instead of colliding with a rebase. A failed or timed-out `pull --rebase` is always aborted.
+- Each label file has `updated_at`, set by the server on every write, including a clear. A file without it is read as if `updated_at` equals `added_at`.
 - If the push is rejected as non-fast-forward, it runs `git pull --rebase origin eval-labels` once and pushes again.
 
 Sync chip in the header:
@@ -83,7 +85,7 @@ When you are done, open a pull request from `eval-labels` into `main`. For two l
 - Do not keep the clone under OneDrive, iCloud, Dropbox or Google Drive. Sync clients can corrupt files mid-session. The server prints a warning and the page shows a red banner if the path looks like one.
 - Writes go to a temporary file in the same folder, are flushed and synced, then renamed into place. A crash leaves the old file or the new file, never half of one.
 - A label file that cannot be read is skipped, copied to `eval/data/corrupt/`, and listed in a banner. Nothing is deleted.
-- The browser keeps a copy of your labels in localStorage, per page origin and data folder. If the folder loses labels the page re-sends them and shows "recovered N labels".
+- The browser keeps a copy of your labels in localStorage, per page origin and data folder. If the folder loses labels the page re-sends them and shows "recovered N labels". Recovery never undoes a deletion and never overwrites a newer record: the server keeps a list of deleted ids in `eval/data/deleted.json` (local, not committed) and recovery skips those ids, deleting a row also drops its unsent saves, and an unsent save is replayed only if the server record has not changed since. Adding the same URL again removes its id from the list. A row deleted in another clone and arriving by `git pull` is not in this list, so this page can bring it back if its copy still has the row.
 - `--no-push` saves locally and never runs git.
 
 ## 7. Exporting, and what comes next

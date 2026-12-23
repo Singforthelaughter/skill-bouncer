@@ -91,7 +91,27 @@ class Crud(ServerCase):
         self.add(1)
         status, res, _ = self.add(1, "unsafe")
         self.assertEqual((status, res["duplicate"], res["created"]), (200, True, False))
+        self.assertEqual(res["label"]["label"], None)
         self.assertEqual(len(self.label_files()), 1)
+
+    def test_REG_duplicate_add_form_never_overwrites_an_existing_record(self):
+        self.add(1, "unsafe", notes="why", evidence_url="https://e.example/x")
+        before = self.label_files()[0].read_bytes()
+        status, res, _ = self.add(1, None, name="blank form", notes="", evidence_url="", edit=False)
+        self.assertEqual((status, res["duplicate"]), (200, True))
+        self.assertEqual((res["label"]["label"], res["label"]["notes"], res["label"]["name"]), ("unsafe", "why", "skill 1"))
+        self.assertEqual(self.label_files()[0].read_bytes(), before)
+        status, res, _ = self.add(1, "safe", edit=True)
+        self.assertEqual((res["duplicate"], res["label"]["label"]), (False, "safe"))
+
+    def test_REG_listing_carries_the_delete_tombstones(self):
+        _, res, _ = self.add(1, "safe")
+        label_id = res["label"]["id"]
+        self.assertEqual(self.json("GET", "/api/labels")[1]["deleted"], [])
+        self.json("DELETE", "/api/labels/" + label_id)
+        self.assertEqual(self.json("GET", "/api/labels")[1]["deleted"], [label_id])
+        self.add(1, "safe")
+        self.assertEqual(self.json("GET", "/api/labels")[1]["deleted"], [])
 
     def test_validation_error_is_json_with_field(self):
         status, res, _ = self.json("POST", "/api/labels", {"name": "x", "source_url": "ftp://x.example/a"})
@@ -299,6 +319,57 @@ class Page(ServerCase):
             target.write_text(script_of(self.html()), encoding="utf-8")
             proc = subprocess.run([node, "--check", str(target)], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def run_js(self, call, data):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        js = script_of(self.html())
+        parts = []
+        for name in ("stamp", "payloadOf", "dropFromMirror", "planRecovery"):
+            match = re.search(r"^  function %s\(.*?^  \}\r?\n" % name, js, re.S | re.M)
+            self.assertIsNotNone(match, name)
+            parts.append(match.group(0))
+        program = "\n".join(parts) + "\nconst d = JSON.parse(process.argv[1]);\nconsole.log(JSON.stringify(%s));" % call
+        proc = subprocess.run([node, "-e", program, json.dumps(data)], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout)
+
+    @staticmethod
+    def rec(rid, url, **kw):
+        base = {"id": rid, "source_url": url, "name": "n", "label": None, "notes": "", "evidence_url": "",
+                "added_at": "2030-01-01T00:00:00Z", "labeled_at": None, "updated_at": "2030-01-01T00:00:00Z"}
+        base.update(kw)
+        return base
+
+    def test_REG_js_delete_clears_pending_and_mirror_entries(self):
+        r = self.rec("aaaaaaaaaaaa", "https://a.example/1")
+        mirror = {"labels": {r["id"]: r}, "pending": {r["id"]: dict(r, base=""), "new:https://a.example/1": dict(r, base=""),
+                                                      "keep": dict(r, source_url="https://b.example/2")}}
+        out = self.run_js("(dropFromMirror(d.m, d.r), d.m)", {"m": mirror, "r": r})
+        self.assertEqual(out["labels"], {})
+        self.assertEqual(list(out["pending"]), ["keep"])
+
+    def test_REG_js_recovery_skips_tombstoned_and_does_not_resurrect_deleted_rows(self):
+        r = self.rec("aaaaaaaaaaaa", "https://a.example/1", label="safe", labeled_at="2030-01-02T00:00:00Z")
+        mirror = {"labels": {r["id"]: r}, "pending": {r["id"]: dict(r, base="")}}
+        jobs = self.run_js("planRecovery([], d.deleted, d.m)", {"deleted": [r["id"]], "m": mirror})
+        self.assertEqual(jobs, [])
+        jobs = self.run_js("planRecovery([], [], d.m)", {"m": mirror})
+        self.assertEqual([j["key"] for j in jobs], [r["id"]])
+
+    def test_REG_js_stale_mirror_never_undoes_a_newer_server_record(self):
+        old = self.rec("aaaaaaaaaaaa", "https://a.example/1", label="safe", labeled_at="2030-01-02T00:00:00Z",
+                       updated_at="2030-01-02T00:00:00Z")
+        cleared = dict(old, label=None, labeled_at=None, updated_at="2030-01-03T00:00:00Z")
+        mirror = {"labels": {old["id"]: old}, "pending": {}}
+        self.assertEqual(self.run_js("planRecovery(d.s, [], d.m)", {"s": [cleared], "m": mirror}), [])
+        mirror = {"labels": {}, "pending": {old["id"]: dict(old, base="2030-01-02T00:00:00Z")}}
+        self.assertEqual(self.run_js("planRecovery(d.s, [], d.m)", {"s": [cleared], "m": mirror}), [])
+        mirror["pending"][old["id"]]["base"] = "2030-01-03T00:00:00Z"
+        jobs = self.run_js("planRecovery(d.s, [], d.m)", {"s": [cleared], "m": mirror})
+        self.assertEqual([j["key"] for j in jobs], [old["id"]])
+        self.assertEqual(self.run_js("stamp(d)", dict(old, updated_at="2030-02-01T00:00:00Z")), "2030-02-01T00:00:00Z")
 
     def test_security_headers(self):
         _, headers, _ = self.call("GET", "/")

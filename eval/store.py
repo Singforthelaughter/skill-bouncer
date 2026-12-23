@@ -17,8 +17,10 @@ IMPORT_MAX_LINES = 5000
 ID_RE = re.compile(r"^[0-9a-f]{12}$")
 FIELDS = (
     "added_at", "evidence_url", "id", "label", "labeled_at", "labeled_by",
-    "name", "notes", "source_url", "version",
+    "name", "notes", "source_url", "updated_at", "version",
 )
+LEGACY_FIELDS = tuple(f for f in FIELDS if f != "updated_at")
+DELETED_FILE = "deleted.json"
 CLOUD_MARKERS = ("onedrive", "icloud", "dropbox", "google drive")
 TMP_PREFIX = ".tmp-"
 
@@ -118,11 +120,13 @@ def clean_input(name, source_url, label=None, evidence_url="", notes=""):
 
 
 def check_record(obj, stem):
-    if not isinstance(obj, dict) or set(obj) != set(FIELDS):
+    if not isinstance(obj, dict) or set(obj) not in (set(FIELDS), set(LEGACY_FIELDS)):
         raise ValidationError("record fields do not match the schema")
+    if "updated_at" not in obj:
+        obj = dict(obj, updated_at=obj["added_at"])
     if obj["version"] != 1 or isinstance(obj["version"], bool):
         raise ValidationError("unsupported version")
-    for key in ("id", "name", "source_url", "evidence_url", "notes", "labeled_by", "added_at"):
+    for key in ("id", "name", "source_url", "evidence_url", "notes", "labeled_by", "added_at", "updated_at"):
         if not isinstance(obj[key], str):
             raise ValidationError("%s must be text" % key)
     if obj["labeled_at"] is not None and not isinstance(obj["labeled_at"], str):
@@ -153,11 +157,51 @@ class Store:
         self.duplicates_blocked = 0
         self._quarantined = set()
         self.labels_dir.mkdir(parents=True, exist_ok=True)
+        self._deleted = self._load_deleted()
         for leftover in self.labels_dir.glob(TMP_PREFIX + "*"):
             try:
                 leftover.unlink()
             except OSError:
                 pass
+
+    def _load_deleted(self):
+        try:
+            data = json.loads((self.data_dir / DELETED_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeError, RecursionError):
+            return set()
+        if not isinstance(data, list):
+            return set()
+        return {i for i in data if isinstance(i, str) and ID_RE.match(i)}
+
+    def _save_deleted(self):
+        data = (json.dumps(sorted(self._deleted), indent=2) + "\n").encode("utf-8")
+        final = self.data_dir / DELETED_FILE
+        tmp = self.data_dir / (TMP_PREFIX + "deleted-" + str(threading.get_ident()))
+        try:
+            with open(str(tmp), "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(str(tmp), str(final))
+        except BaseException:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            raise
+
+    def deleted_ids(self):
+        with self.lock:
+            return sorted(self._deleted)
+
+    def _revive(self, label_id):
+        if label_id in self._deleted:
+            self._deleted.discard(label_id)
+            try:
+                self._save_deleted()
+            except BaseException:
+                self._deleted.add(label_id)
+                raise
 
     def _path(self, label_id):
         return self.labels_dir / (label_id + ".json")
@@ -227,6 +271,7 @@ class Store:
                 "evidence_url": fields["evidence_url"], "notes": fields["notes"],
                 "labeled_by": labeled_by if fields["label"] else "",
                 "added_at": now, "labeled_at": now if fields["label"] else None, "version": 1,
+                "updated_at": now,
             }
             return record
         record = dict(existing)
@@ -240,6 +285,9 @@ class Store:
             record["label"] = new_label
             record["labeled_at"] = now if new_label else None
             record["labeled_by"] = labeled_by if new_label else ""
+        if record == existing:
+            return existing
+        record["updated_at"] = now
         return record
 
     def upsert(self, name, source_url, label=None, evidence_url="", notes="", labeled_by="unknown", edit=False):
@@ -247,9 +295,14 @@ class Store:
         label_id = make_id(fields["source_url"])
         with self.lock:
             existing = self._scan()[0].get(label_id)
-            record = self._merge(existing, fields, labeled_by)
             if existing is not None and not edit:
                 self.duplicates_blocked += 1
+                return existing, False
+            record = self._merge(existing, fields, labeled_by)
+            if record is existing:
+                return existing, False
+            if existing is None:
+                self._revive(label_id)
             self._write(record)
         self._notify()
         return record, existing is None
@@ -258,6 +311,13 @@ class Store:
         if not ID_RE.match(label_id or ""):
             raise ValidationError("bad id", "id")
         with self.lock:
+            if label_id not in self._deleted:
+                self._deleted.add(label_id)
+                try:
+                    self._save_deleted()
+                except BaseException:
+                    self._deleted.discard(label_id)
+                    raise
             path = self._path(label_id)
             try:
                 path.unlink()
@@ -289,6 +349,8 @@ class Store:
                     if label_id in existing and record == existing[label_id]:
                         result["updated"] += 1
                         continue
+                    if label_id not in existing:
+                        self._revive(label_id)
                     self._write(record)
                     changed = True
                     result["updated" if label_id in existing else "added"] += 1

@@ -1,3 +1,4 @@
 __pycache__/
 *.pyc
 eval/data/corrupt/
+eval/data/labels/.tmp-*

@@ -183,10 +183,46 @@ td input[type=text] { min-width:140px; }
     setTimeout(function () { if (t.parentNode) t.parentNode.removeChild(t); }, 4000);
   }
 
-  function stamp(r) { return r.labeled_at || r.added_at || ''; }
+  function stamp(r) {
+    var best = '';
+    [r.labeled_at, r.added_at, r.updated_at].forEach(function (t) { if (typeof t === 'string' && t > best) best = t; });
+    return best;
+  }
 
   function payloadOf(r, edit) {
     return { name: r.name, source_url: r.source_url, label: r.label, evidence_url: r.evidence_url || '', notes: r.notes || '', edit: edit !== false };
+  }
+
+  function dropFromMirror(m, rec) {
+    delete m.labels[rec.id];
+    Object.keys(m.pending).forEach(function (key) {
+      var p = m.pending[key];
+      if (key === rec.id || (p && p.source_url === rec.source_url)) delete m.pending[key];
+    });
+  }
+
+  function planRecovery(serverLabels, deleted, m) {
+    var byId = {};
+    serverLabels.forEach(function (r) { byId[r.id] = r; });
+    var gone = {};
+    (deleted || []).forEach(function (id) { gone[id] = true; });
+    var jobs = [];
+    Object.keys(m.labels).forEach(function (id) {
+      var local = m.labels[id];
+      var remote = byId[id];
+      if (!local || typeof local !== 'object') return;
+      if (!remote ? !gone[id] : stamp(local) > stamp(remote)) jobs.push({ key: id, payload: payloadOf(local, true), base: stamp(remote || {}) });
+    });
+    Object.keys(m.pending).forEach(function (key) {
+      var p = m.pending[key];
+      if (!p || typeof p !== 'object') return;
+      if (jobs.some(function (j) { return j.payload.source_url === p.source_url; })) return;
+      var remote = byId[key] || serverLabels.find(function (r) { return r.source_url === p.source_url; });
+      var isId = /^[0-9a-f]{12}$/.test(key);
+      if (remote ? stamp(remote) > (p.base || '') : (isId && gone[key])) return;
+      jobs.push({ key: key, payload: payloadOf(p, p.edit !== false), base: p.base || '' });
+    });
+    return jobs;
   }
 
   function applyServerRecord(rec) {
@@ -196,8 +232,8 @@ td input[type=text] { min-width:140px; }
     saveMirror();
   }
 
-  function post(payload, key) {
-    mirror.pending[key] = payload;
+  function post(payload, key, base) {
+    mirror.pending[key] = Object.assign({}, payload, { base: base || '' });
     saveMirror();
     return api('POST', '/api/labels', payload).then(function (res) {
       delete mirror.pending[key];
@@ -217,7 +253,7 @@ td input[type=text] { min-width:140px; }
     mirror.labels[id] = next;
     saveMirror();
     render();
-    return post(payloadOf(next, true), id).then(function (res) {
+    return post(payloadOf(next, true), id, stamp(rec)).then(function (res) {
       state.rowState[id] = 'saved';
       render();
       refreshSync();
@@ -262,6 +298,7 @@ td input[type=text] { min-width:140px; }
     box.textContent = '';
     if (state.cloudWarning) box.appendChild(el('div', { class: 'banner red', role: 'alert', text: 'DANGER: ' + state.cloudWarning }));
     if (state.sync && state.sync.state === 'off' && state.sync.message) box.appendChild(el('div', { class: 'banner orange', text: state.sync.message }));
+    if (state.sync && state.sync.warning) box.appendChild(el('div', { class: 'banner orange', text: state.sync.warning }));
     if (state.corrupt.length) {
       var items = state.corrupt.map(function (c) { return el('li', { text: c.file + ': ' + c.error }); });
       box.appendChild(el('div', { class: 'banner red', role: 'alert' }, [
@@ -415,7 +452,7 @@ td input[type=text] { min-width:140px; }
     if (!window.confirm('Delete "' + rec.name + '"? This removes its label file.')) return;
     api('DELETE', '/api/labels/' + rec.id).then(function (res) {
       state.labels = state.labels.filter(function (r) { return r.id !== rec.id; });
-      delete mirror.labels[rec.id];
+      dropFromMirror(mirror, rec);
       saveMirror();
       if (res.stats) state.stats = res.stats;
       render();
@@ -451,7 +488,7 @@ td input[type=text] { min-width:140px; }
     };
     $('addBtn').disabled = true;
     post(payload, 'new:' + payload.source_url).then(function (res) {
-      if (res.duplicate) { $('eForm').textContent = 'already exists (updated with the values you entered)'; }
+      if (res.duplicate) { $('eForm').textContent = 'already exists - nothing was changed (row highlighted)'; }
       else { $('fName').value = ''; $('fUrl').value = ''; $('fNotes').value = ''; $('fEvidence').value = ''; $('eForm').textContent = ''; }
       state.rowState[res.label.id] = 'saved';
       flashRow(res.label.id);
@@ -496,25 +533,13 @@ td input[type=text] { min-width:140px; }
     });
   }
 
-  function recover(serverLabels) {
-    var byId = {};
-    serverLabels.forEach(function (r) { byId[r.id] = r; });
-    var jobs = [];
-    Object.keys(mirror.labels).forEach(function (id) {
-      var local = mirror.labels[id];
-      var remote = byId[id];
-      if (!local || typeof local !== 'object') return;
-      if (!remote || stamp(local) > stamp(remote)) jobs.push({ key: id, payload: payloadOf(local, true) });
-    });
-    Object.keys(mirror.pending).forEach(function (key) {
-      var p = mirror.pending[key];
-      if (p && typeof p === 'object' && !jobs.some(function (j) { return j.payload.source_url === p.source_url; })) jobs.push({ key: key, payload: p });
-    });
+  function recover(serverLabels, deleted) {
+    var jobs = planRecovery(serverLabels, deleted, mirror);
     if (!jobs.length) return Promise.resolve(0);
     var done = 0;
     return jobs.reduce(function (chain, job) {
       return chain.then(function () {
-        return post(job.payload, job.key).then(function () { done++; }).catch(function () { delete mirror.pending[job.key]; });
+        return post(job.payload, job.key, job.base).then(function () { done++; }).catch(function () { delete mirror.pending[job.key]; });
       });
     }, Promise.resolve()).then(function () { saveMirror(); return done; });
   }
@@ -530,7 +555,7 @@ td input[type=text] { min-width:140px; }
       renderSync(snap.sync);
       if (!first) { render(); return; }
       loadMirror();
-      return recover(snap.labels).then(function (n) {
+      return recover(snap.labels, snap.deleted).then(function (n) {
         snap.labels.forEach(function (r) { mirror.labels[r.id] = r; });
         if (n) { toast('recovered ' + n + ' labels'); return api('GET', '/api/labels').then(function (s2) { state.labels = s2.labels; state.stats = s2.stats; s2.labels.forEach(function (r) { mirror.labels[r.id] = r; }); }); }
       }).then(function () { saveMirror(); render(); });

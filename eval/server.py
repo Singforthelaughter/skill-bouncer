@@ -73,7 +73,7 @@ class App:
     def snapshot(self):
         records, corrupt = self.store.read_all()
         return {
-            "labels": records, "stats": self.store.stats(records), "corrupt": corrupt,
+            "labels": records, "deleted": self.store.deleted_ids(), "stats": self.store.stats(records), "corrupt": corrupt,
             "sync": self.sync.status(), "push_enabled": self.sync.enabled, "branch": self.sync.branch,
             "data_dir_id": self.data_dir_id, "cloud_warning": self.cloud_warning, "user": self.user,
         }
@@ -298,10 +298,13 @@ def main(argv=None):
     sync.prepare()
     app = App(data_dir, sync, gitsync.git_user_name(REPO))
     sync.counts = lambda: tuple(app.store.stats()[k] for k in ("labeled", "total"))
+    sync.worktree_lock = app.store.lock
     if app.cloud_warning:
         print("!" * 70 + "\nWARNING: " + app.cloud_warning + "\n" + "!" * 70)
     if not sync.enabled:
         print(sync.message)
+    if sync.warning:
+        print("WARNING: " + sync.warning)
     try:
         server = create_server(app, args.port)
     except OSError as exc:
