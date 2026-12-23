@@ -10,7 +10,7 @@ Filled by `scripts/vet.py`. Code computes the verdict. Nobody types it. ADMIT WI
 - Files scanned: {{file_count}}, files_sha256 `{{files_sha256}}`
 - Verdict: **{{verdict}}** (exit code {{exit_code}})
 
-A step marked failed or skipped is a V000 finding or a V001 finding above. Exit 3 means no verdict: fix the cause and run again.
+A step marked `failed` has a V000 finding above. A step marked `skipped` did not run because no repository was found (V001, not clearable): pass `--repo` with the repository you were given and run again. ADMIT needs every step `ok`, so any other status caps the verdict at REVIEW. Exit 3 means no verdict: fix the cause and run again.
 
 ## Findings ({{finding_count}})
 

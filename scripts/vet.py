@@ -41,11 +41,13 @@ STEPS = ("scan", "discover", "provenance", "deps", "crosschecks")
 REPO_URL = re.compile(r"https?://(?:www\.)?github\.com/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)")
 NOT_OWNERS = {"sponsors", "orgs", "topics", "marketplace", "features", "settings", "apps", "about", "login", "join", "pricing",
               "security", "enterprise", "collections", "events", "explore", "notifications", "pulls", "issues"}
+ABS_PATH = re.compile(r"""(?<![\w:/.>])/[^\s'"]+|(?<!\w)[A-Za-z]:[\\/][^\s'"]*""")
+DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 LINK = re.compile(r"""https?://[^\s)>\]"'<]+""")
 URL_IN_REASON = re.compile(r"https?://\S+")
 NEXT_STEP = {
     "ADMIT": "Show this verdict to the user. Copy the skill into place only after the user says yes.",
-    "REVIEW": "Do the open items and read each medium finding, write clearances.json, then run vet.py again.",
+    "REVIEW": "Do the open items and read each medium finding, write clearances.json, then run vet.py again. A step marked skipped or failed keeps the verdict at REVIEW or worse: pass --repo with the repository you were given and run again.",
     "REJECT": "Do not install. A person may clear a high finding by fingerprint with a reason of at least "
               + str(THRESHOLDS["high_clearance_reason_chars"]) + " characters, then run vet.py again.",
 }
@@ -55,22 +57,23 @@ def normalise(evidence):
     return re.sub(r"\b\d+ days?\b", "N days", " ".join(str(evidence).split()))
 
 
-def fingerprint(id_, file, evidence):
-    return hashlib.sha256(f"{id_}|{file}|{normalise(evidence)}".encode("utf-8")).hexdigest()[:16]
+def fingerprint(id_, severity, file, evidence):
+    return hashlib.sha256(f"{id_}|{severity}|{file}|{normalise(evidence)}".encode("utf-8")).hexdigest()[:16]
 
 
 def make(id_, severity, source, file, line, evidence):
     evidence = str(evidence)
     return {"id": id_, "severity": severity, "source": source, "file": file, "line": line,
-            "evidence": evidence, "fingerprint": fingerprint(id_, file, evidence)}
+            "evidence": evidence, "fingerprint": fingerprint(id_, severity, file, evidence)}
 
 
 def sort_findings(findings):
     keyed = sorted(findings, key=lambda f: (SEV_RANK[f["severity"]], f["id"], f["file"], f["line"], f["fingerprint"]))
     seen, out = set(), []
     for f in keyed:
-        if f["fingerprint"] not in seen:
-            seen.add(f["fingerprint"])
+        key = (f["fingerprint"], f["line"])
+        if key not in seen:
+            seen.add(key)
             out.append(f)
     return out
 
@@ -79,11 +82,11 @@ def is_open_item(f):
     return f["id"].startswith("O")
 
 
-def verdict(findings, cleared):
+def verdict(findings, cleared, steps):
     live = [f for f in findings if f["fingerprint"] not in cleared]
-    if any(f["severity"] == "high" for f in live):
+    if any(f["id"] == "V000" for f in findings) or any(f["severity"] == "high" for f in live):
         return "REJECT"
-    if any(f["severity"] == "medium" or is_open_item(f) for f in live):
+    if any(steps.get(s) != "ok" for s in STEPS) or any(f["severity"] == "medium" or is_open_item(f) for f in live):
         return "REVIEW"
     return "ADMIT"
 
@@ -92,8 +95,8 @@ def from_scan(f):
     return make(f["rule"], f["severity"], "scan", f["file"], f["line"], f"{f['title']}: {f['excerpt']}")
 
 
-def from_provenance(f):
-    return make(f["id"], f["severity"], "provenance", "", 0, f"{f['title']}: {f['evidence']}")
+def from_provenance(f, repo_id):
+    return make(f["id"], f["severity"], "provenance", repo_id, 0, f"{f['title']}: {f['evidence']}")
 
 
 def from_deps(f):
@@ -108,8 +111,37 @@ def scan_not_read(f):
     return f["rule"] in ("B017", "B023") or (f["rule"] in ("B018", "B019") and f["severity"] == "medium")
 
 
-def step_failed(name, error):
-    return make("V000", "high", "vet", "", 0, f"check did not run: {name}: {type(error).__name__}: {error}")
+def scrub(text, root=None):
+    text = str(text)
+    if root:
+        text = text.replace(root, "<candidate>")
+    return ABS_PATH.sub("<path>", text)
+
+
+def step_failed(name, error, root=None):
+    return make("V000", "high", "vet", "", 0, f"check did not run: {name}: {type(error).__name__}: {scrub(error, root)}")
+
+
+def blob_shas(path):
+    if os.path.islink(path):
+        return set()
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+    except OSError:
+        return set()
+    out = {git_blob(data)}
+    if b"\x00" not in data[:8000] and b"\r\n" in data:
+        out.add(git_blob(data.replace(b"\r\n", b"\n")))
+    return out
+
+
+def git_blob(data):
+    return hashlib.sha1(b"blob %d\x00" % len(data) + data).hexdigest()
+
+
+def candidate_blobs(root, files):
+    return {os.path.relpath(f, root).replace("\\", "/"): blob_shas(f) for f in files}
 
 
 def read_root(root, name):
@@ -185,17 +217,17 @@ def discover(root):
     return {"skill": name, "structured": structured, "prose": prose, "found": found, "packages": own_packages(root)}
 
 
-def choose_repo(found, structured, prose):
-    for group in (structured, prose):
+def choose_repo(structured, prose):
+    for group, from_text in ((structured, False), (prose, True)):
         first = {}
-        for r, _ in group:
-            first.setdefault(r.lower(), r)
-        ids = sorted(first.values(), key=str.lower)
+        for r, f in group:
+            first.setdefault(r.lower(), (r, f))
+        ids = sorted(first.values(), key=lambda p: p[0].lower())
         if len(ids) == 1:
-            return ids[0], None
+            return ids[0][0], None, (ids[0][1] if from_text else None)
         if len(ids) > 1:
-            return None, "several repository URLs found, none chosen: " + ", ".join(ids) + ". Pass --repo."
-    return None, "no source repository declared"
+            return None, "several repository URLs found, none chosen: " + ", ".join(i[0] for i in ids) + ". Pass --repo.", None
+    return None, "no source repository declared", None
 
 
 def sha256_file(path):
@@ -313,6 +345,21 @@ def crosschecks(c, now):
     declared = [d for d in c["declared"]]
     if declared and r["full_name"].lower() not in {d.lower() for d in declared}:
         add("V010", "high", f"declared repository {', '.join(sorted(set(declared)))} but the repository checked is {r['full_name']}")
+    blobs = c.get("blobs")
+    if blobs:
+        shas = c.get("tree_shas")
+        if shas is None:
+            add("V020", "medium", f"candidate files not verified against {r['full_name']}: repository tree unavailable")
+        else:
+            missing = sorted(p for p, s in blobs.items() if not s & shas)
+            if missing and c.get("tree_truncated"):
+                add("V020", "medium", f"candidate files not verified against {r['full_name']}: repository tree truncated, {len(missing)} files not found in the part listed")
+            elif missing:
+                if any(p.upper() == "SKILL.MD" for p in missing):
+                    add("V019", "high", f"candidate SKILL.md does not exist in {r['full_name']}")
+                other = [p for p in missing if p.upper() != "SKILL.MD"]
+                if other:
+                    add("V019", "medium", f"{len(other)} candidate files do not exist in {r['full_name']}: " + ", ".join(other[:10]) + (" ..." if len(other) > 10 else ""))
     name = c["skill"].lower()
     if name and c["tree_dirs"] is not None:
         segments = {s.lower() for d in c["tree_dirs"] for s in d}
@@ -355,11 +402,15 @@ def gather_extras(facts, packages, skill, dep_names):
     readme = decode_readme(provenance.optional(f"{API}/repos/{full}/readme", "README lookup", gaps))
     branch = urllib.parse.quote(facts["repo"].get("default_branch") or "HEAD", safe="")
     tree = provenance.optional(f"{API}/repos/{full}/git/trees/{branch}?recursive=1", "repository tree", gaps)
-    tree_dirs = None
+    tree_dirs = tree_shas = None
+    tree_truncated = False
     if isinstance(tree, dict):
         tree_dirs = [e["path"].split("/")[:-1] for e in tree.get("tree") or []
                      if isinstance(e, dict) and e.get("type") == "blob" and str(e.get("path", "")).split("/")[-1].lower() == "skill.md"]
-        if tree.get("truncated"):
+        tree_shas = {str(e["sha"]).lower() for e in tree.get("tree") or []
+                     if isinstance(e, dict) and e.get("type") == "blob" and isinstance(e.get("sha"), str)}
+        tree_truncated = bool(tree.get("truncated"))
+        if tree_truncated:
             gaps.append("repository tree truncated: skill location may be incomplete")
     owner_repos = provenance.optional(f"{API}/users/{login}/repos?per_page=100&sort=created", "owner repositories", gaps)
     discussions = provenance.optional(f"{API}/repos/{full}/discussions?per_page=30", "discussions", gaps)
@@ -373,7 +424,8 @@ def gather_extras(facts, packages, skill, dep_names):
             registry.append((eco, pkg, doc))
     titles = [str(d.get("title")) for d in discussions if isinstance(d, dict)] if isinstance(discussions, list) else None
     return {"readme": readme, "tree_dirs": tree_dirs, "owner_repos": owner_repos if isinstance(owner_repos, list) else None,
-            "registry": registry, "discussions": titles, "gaps": gaps}
+            "registry": registry, "discussions": titles, "gaps": gaps,
+            "tree_shas": tree_shas, "tree_truncated": tree_truncated}
 
 
 def queries(skill, owner, owner_name, repo_name):
@@ -412,24 +464,31 @@ def reason_ok(f, reason, digest):
     return True, ""
 
 
-def check_clearance(e, f, digest):
+def check_clearance(e, f, digest, today):
     if not isinstance(e.get("reason"), str) or not e["reason"].strip():
         return "reason is empty"
     if not isinstance(e.get("cleared_by"), str) or not e["cleared_by"].strip():
         return "cleared_by is empty"
+    date = e.get("date")
     try:
-        datetime.strptime(str(e.get("date")), "%Y-%m-%d")
+        if not isinstance(date, str) or not DATE.fullmatch(date):
+            raise ValueError(date)
+        day = datetime.strptime(date, "%Y-%m-%d").date()
     except ValueError:
         return "date is not YYYY-MM-DD"
+    if day > today:
+        return "date is in the future"
     if f["id"] == "V000":
         return "a check that did not run cannot be cleared: run it again"
+    if f["id"] == "V001":
+        return "no source repository was found, so provenance did not run: pass --repo with the repository you were given and run again"
     if f["severity"] == "high" and len(e["reason"].strip()) < THRESHOLDS["high_clearance_reason_chars"]:
         return f"a high finding needs a reason of at least {THRESHOLDS['high_clearance_reason_chars']} characters"
     ok, why = reason_ok(f, e["reason"], digest)
     return None if ok else why
 
 
-def apply_clearances(findings, entries, digest):
+def apply_clearances(findings, entries, digest, today):
     by_fp = {f["fingerprint"]: f for f in findings}
     used, invalid, stale = {}, [], []
     for e in entries:
@@ -439,7 +498,7 @@ def apply_clearances(findings, entries, digest):
         elif fp not in by_fp:
             stale.append(fp)
         else:
-            why = check_clearance(e, by_fp[fp], digest)
+            why = check_clearance(e, by_fp[fp], digest, today)
             if why:
                 invalid.append({"fingerprint": fp, "why": why})
             elif fp not in used:
@@ -448,19 +507,22 @@ def apply_clearances(findings, entries, digest):
 
 
 def vet(target, repo, installed, clearances, now):
-    findings, steps, ctx = [], {}, {"files": [], "rows": [], "declared": [], "found": [], "packages": [], "skill": "", "facts": None, "extras": None}
+    findings, steps, ctx = [], {}, {"files": [], "rows": [], "blobs": {}, "declared": [], "prose": [], "found": [], "packages": [], "skill": "", "facts": None, "extras": None}
     tmp = root = None
     try:
         try:
             root, tmp = deps.resolve_root(target)
         except (ValueError, zipfile.BadZipFile) as e:
-            findings.append(make("B015", "high", "scan", target, 0, f"Archive rejected at boundary: {e}"))
+            reason = scrub(e)
+            findings.append(make("B015", "high", "scan", target, 0, f"Archive rejected at boundary: {reason}"))
         except Exception as e:
-            findings.append(step_failed("unpack", e))
+            reason = f"{type(e).__name__}: {scrub(e)}"
         if root is not None:
             run_steps(root, repo, installed, now, findings, steps, ctx)
-        for s in STEPS:
-            steps.setdefault(s, "skipped")
+        else:
+            for s in STEPS:
+                steps[s] = "failed"
+                findings.append(make("V000", "high", "vet", "", 0, f"check did not run: {s}: candidate refused: {reason}"))
     finally:
         if tmp:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -472,8 +534,8 @@ def vet(target, repo, installed, clearances, now):
     repo_id = facts["repo"]["full_name"] if facts else (f"{repo[0]}/{repo[1]}" if repo else ctx.get("repo_id"))
     items, qs = open_items(ctx["skill"], repo_id, owner, owner_name, repo_name, digest, len(ctx["rows"]))
     findings = sort_findings(findings + items)
-    used, stale, invalid = apply_clearances(findings, clearances, digest)
-    v = verdict(findings, set(used))
+    used, stale, invalid = apply_clearances(findings, clearances, digest, now.date())
+    v = verdict(findings, set(used), steps)
     extras = ctx["extras"]
     reviews = None
     if facts and extras:
@@ -490,39 +552,42 @@ def vet(target, repo, installed, clearances, now):
 def run_steps(root, repo, installed, now, findings, steps, ctx):
     def step(name, fn):
         try:
-            fn()
-            steps[name] = "ok"
-            return True
+            steps[name] = fn() or "ok"
         except Exception as e:
             steps[name] = "failed"
-            findings.append(step_failed(name, e))
-            return False
+            findings.append(step_failed(name, e, root))
 
     def do_scan():
         files, scan = bouncer.scan_tree(root, installed)
         ctx["rows"] = manifest(root, files)
+        ctx["blobs"] = candidate_blobs(root, files)
         findings.extend(from_scan(f) for f in scan)
         findings.extend(not_checked(f"{f['rule']}: {f['title']}: {f['excerpt']}", f["file"]) for f in scan if scan_not_read(f))
 
     def do_discover():
         d = discover(root)
-        ctx.update(skill=d["skill"], found=d["found"], packages=d["packages"], declared=[r for r, _ in d["structured"]])
+        ctx.update(skill=d["skill"], found=d["found"], packages=d["packages"], declared=[r for r, _ in d["structured"]],
+                   prose=[r for r, _ in d["prose"]])
         if repo is None:
-            chosen, why = choose_repo(d["found"], d["structured"], d["prose"])
+            chosen, why, from_file = choose_repo(d["structured"], d["prose"])
             ctx["repo_id"] = chosen
             if why:
                 findings.append(make("V001", "medium", "vet", "", 0, why))
+            if from_file:
+                findings.append(make("V002", "medium", "vet", chosen, 0,
+                                     f"repository {chosen} was taken from the candidate's own text ({from_file}: https://github.com/{chosen}), not from --repo or a manifest repository field: confirm it is the repository you were given, or pass --repo"))
         else:
             ctx["repo_id"] = f"{repo[0]}/{repo[1]}"
 
     def do_provenance():
         if ctx.get("repo_id") is None:
-            return
+            return "skipped"
         owner, name = provenance.parse_repo(ctx["repo_id"])
         facts = provenance.collect(owner, name, ctx["skill"] or name)
         ctx["facts"] = facts
-        findings.extend(from_provenance(f) for f in provenance.evaluate(facts, now))
-        findings.extend(not_checked(g) for g in facts["gaps"])
+        full = facts["repo"]["full_name"]
+        findings.extend(from_provenance(f, full) for f in provenance.evaluate(facts, now))
+        findings.extend(not_checked(g, full) for g in facts["gaps"])
 
     def do_deps():
         result = deps.analyze(root, now)
@@ -532,15 +597,17 @@ def run_steps(root, repo, installed, now, findings, steps, ctx):
 
     def do_crosschecks():
         if ctx.get("repo_id") is None:
-            return
+            return "skipped"
         if ctx["facts"] is None:
             raise RuntimeError("provenance facts unavailable")
         dep_names = [(d["eco"], d["target"]) for d in ctx["deps"]["resolved"] if d["target"]] if ctx.get("deps") else []
         extras = gather_extras(ctx["facts"], ctx["packages"], ctx["skill"], dep_names)
         ctx["extras"] = extras
-        c = {"facts": ctx["facts"], "declared": ctx["declared"], "skill": ctx["skill"], **{k: extras[k] for k in ("readme", "tree_dirs", "owner_repos", "registry")}}
-        findings.extend(make(i, s, "vet", "", 0, e) for i, s, e in crosschecks(c, now))
-        findings.extend(not_checked(g) for g in extras["gaps"])
+        full = ctx["facts"]["repo"]["full_name"]
+        c = {"facts": ctx["facts"], "declared": ctx["declared"] or ctx["prose"], "skill": ctx["skill"], "blobs": ctx["blobs"],
+             **{k: extras[k] for k in ("readme", "tree_dirs", "owner_repos", "registry", "tree_shas", "tree_truncated")}}
+        findings.extend(make(i, s, "vet", full, 0, e) for i, s, e in crosschecks(c, now))
+        findings.extend(not_checked(g, full) for g in extras["gaps"])
 
     step("scan", do_scan)
     step("discover", do_discover)
@@ -550,7 +617,10 @@ def run_steps(root, repo, installed, now, findings, steps, ctx):
 
 
 def cell(text, limit=300):
-    return sanitize(text, limit).replace("|", "\\|").replace("`", "'")
+    out = sanitize(text, limit).replace("|", "\\|").replace("`", "'")
+    for ch in "[]()!<>":
+        out = out.replace(ch, "\\" + ch)
+    return out
 
 
 def render(report, template, generated_at):

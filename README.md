@@ -10,7 +10,7 @@ Why: on 21 Dec 2026 JFrog found about 10,000 malicious skills pushed to the top 
 python scripts/vet.py path/to/candidate-skill-or-zip --repo <github-url> --installed ~/.claude/skills --out vet-out
 ```
 
-`vet.py` runs every check in a fixed order (scanner, provenance, dependencies, repo cross-checks) and computes the verdict in code: exit 0 ADMIT, 1 REVIEW, 2 REJECT, 3 no verdict. It writes `verdict.json` (byte-identical for the same input) and `verdict.md`. What code cannot decide is listed as three open items (O001 creator web search, O002 read every file, O003 reviews and discussions). Anything a check could not look at is a V020 finding, and a check that did not run is a V000 finding. A person clears findings and open items in a `clearances.json` file (`--clear`), each tied to one fingerprint, then runs `vet.py` again. See `SKILL.md`.
+`vet.py` runs every check in a fixed order (scanner, provenance, dependencies, repo cross-checks) and computes the verdict in code: exit 0 ADMIT, 1 REVIEW, 2 REJECT, 3 no verdict. It writes `verdict.json` (byte-identical for the same input) and `verdict.md`. What code cannot decide is listed as three open items (O001 creator web search, O002 read every file, O003 reviews and discussions). Anything a check could not look at is a V020 finding, and a check that did not run is a V000 finding. ADMIT needs every step to have run: with no repository (V001, not clearable) provenance is skipped and the verdict stays REVIEW until you pass `--repo` with the repository you were given. `vet.py` also checks that the candidate files exist in that repository (V019) and flags a repository chosen from the candidate's own text (V002). A person clears findings and open items in a `clearances.json` file (`--clear`), each tied to one fingerprint, then runs `vet.py` again. See `SKILL.md`.
 
 The scanner also runs alone:
 
@@ -46,7 +46,7 @@ Copy this folder into your agent's skills directory:
 - `scripts/provenance.py`: creator and repo checks over the GitHub API.
 - `scripts/deps.py`: dependency checks over OSV.dev, npm and PyPI.
 - `scripts/vet.py`: the orchestrator. Runs the three scripts as libraries, adds the V cross-checks and the O open items, and computes the verdict.
-- `scripts/_net.py`: shared fetch (host allowlist, safe redirects), output cleaning and the exit-3 guard for the two network scripts.
+- `scripts/_net.py`: shared fetch (host allowlist, safe redirects), output cleaning and the exit-3 guard for the three network scripts (`provenance.py`, `deps.py`, `vet.py`).
 - `references/threat-model.md`: how malicious skills get in, and five questions to ask.
 - `references/rules.md`: every scanner, provenance and dependency rule, with its severity.
 - `references/iocs.json`: known-bad hosts and strings.

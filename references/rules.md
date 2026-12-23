@@ -80,13 +80,14 @@ Text output prints every string from the candidate or from a remote service as o
 
 ## Vet rules
 
-One row per rule in `scripts/vet.py`. Tests in `tests/test_vet.py`. `vet.py` runs the scanner, provenance and dependency checks as libraries, then these. Thresholds live in the `THRESHOLDS` dict at the top of the file. A finding is `{id, severity, source, file, line, evidence, fingerprint}`. The fingerprint is the first 16 hex of sha256 over `id|file|evidence`, with spaces collapsed and a count of days ("5 days") normalised so a clearance survives the passing of a day.
+One row per rule in `scripts/vet.py`. Tests in `tests/test_vet.py`. `vet.py` runs the scanner, provenance and dependency checks as libraries, then these. Thresholds live in the `THRESHOLDS` dict at the top of the file. A finding is `{id, severity, source, file, line, evidence, fingerprint}`. The fingerprint is the first 16 hex of sha256 over `id|severity|file|evidence`, with spaces collapsed and a count of days ("5 days") normalised so a clearance survives the passing of a day. Severity is part of it, so a finding that turns from medium to high needs a new clearance. Findings that come from the repository (provenance, cross-checks, gaps, V002) carry `<owner>/<repo>` as `file`, so a clearance cannot move to another repository. Two hits of the same text on different lines are both reported. Each step has a status: `ok`, `skipped` (did not run because there is no repository) or `failed` (V000).
 
 | ID | Sev | Tell | Where the tell comes from |
 |---|---|---|---|
 | V000 | high | A step did not run (error, network, parse). Cannot be cleared: run it again | nothing reads clean by omission |
-| V001 | medium | No source repository declared, or several found and none chosen (pass `--repo`). A repository is taken from `package.json` `repository` or a `pyproject.toml` URL first, then from `SKILL.md` or the README | no source to check |
-| V010 | high | Repository URL declared in `package.json` or `pyproject.toml` is not the repository checked | identity mismatch |
+| V001 | medium | No source repository declared, or several found and none chosen (pass `--repo`). A repository is taken from `package.json` `repository` or a `pyproject.toml` URL first, then from `SKILL.md` or the README. Cannot be cleared: provenance and the cross-checks stay `skipped`, so the verdict cannot reach ADMIT until `--repo` is given | no source to check |
+| V002 | medium | The repository was chosen from the candidate's own `SKILL.md` or README, not from `--repo` or a manifest `repository` field. Evidence names the file and URL. Clearable | a candidate can point at a famous repo |
+| V010 | high | Repository URL declared in `package.json` or `pyproject.toml` is not the repository checked. When the manifests declare none, repository URLs in `SKILL.md` or the README are compared and none of them is the repository checked | identity mismatch |
 | V011 | medium | Skill name matches neither the repo name nor any folder holding a `SKILL.md` in the repo | renamed copy |
 | V012 | high | Another owner has a repo with the skill name and 10 times the stars (the P006 search, reused) | impersonation |
 | V013 | medium | Owner profile has no blog, twitter, company or email, and the README links to no page the owner controls (the owner's profile page, `<owner>.github.io`, the profile blog) | anonymous owner |
@@ -95,7 +96,8 @@ One row per rule in `scripts/vet.py`. Tests in `tests/test_vet.py`. `vet.py` run
 | V016 | medium | Owner has under 2 public repos in the first page, or all were created within 30 days of each other | throwaway account |
 | V017 | high | Repo under 14 days old with 50 or more stars, or 100 or more stars with a star to fork ratio over 200 | inflated stars |
 | V018 | medium | One contributor and over 100 stars | one author, large following |
-| V020 | medium | Something was not checked: every "Not checked against OSV" entry, every provenance or cross-check lookup GitHub refused or truncated (a gap), and every scanner finding that says a file was not fully read (B017, B023, a nested archive, an unreadable binary). Evidence is the entry text. Needs an explicit clearance | nothing "not checked" may reach ADMIT silently |
+| V019 | high / medium | The git blob sha1 of a candidate file (also its LF-normalised form for text) is not in the recursive tree of the repository at its default branch. `SKILL.md` not found: high, "candidate SKILL.md does not exist in <repo>". Other files not found: medium, the count and up to 10 paths | the candidate is not what the repository holds |
+| V020 | medium | Something was not checked: the repository tree was truncated or unavailable, so the candidate files could not be matched against it (V019 unverified), every "Not checked against OSV" entry, every provenance or cross-check lookup GitHub refused or truncated (a gap), and every scanner finding that says a file was not fully read (B017, B023, a nested archive, an unreadable binary). Evidence is the entry text. Needs an explicit clearance | nothing "not checked" may reach ADMIT silently |
 
 ## Open items
 
@@ -109,7 +111,7 @@ What code cannot decide. Always emitted, never gated by `--installed` or the net
 
 ## Clearances
 
-`clearances.json` is a list of `{fingerprint, reason, cleared_by, date}`. `reason` and `cleared_by` are non-empty and `date` is `YYYY-MM-DD`. A clearance applies to one exact fingerprint. A high finding needs a reason of at least 20 characters. V000 cannot be cleared. An entry whose fingerprint matches no finding is reported as stale. An entry that fails a rule is reported as invalid and clears nothing. The verdict lists every clearance used.
+`clearances.json` is a list of `{fingerprint, reason, cleared_by, date}`. `reason` and `cleared_by` are non-empty and `date` is `YYYY-MM-DD`. A clearance applies to one exact fingerprint. A high finding needs a reason of at least 20 characters. The date matches `^\d{4}-\d{2}-\d{2}$` and is not after today. V000 and V001 cannot be cleared. An entry whose fingerprint matches no finding is reported as stale. An entry that fails a rule is reported as invalid and clears nothing. The verdict lists every clearance used.
 
 ## Verdict from findings
 
@@ -117,7 +119,7 @@ Computed by `vet.py`, never written by hand. Sort order for every list: severity
 
 - Any uncleared high finding: REJECT (exit 2).
 - No uncleared high, and any uncleared medium finding or uncleared open item: REVIEW (exit 1).
-- No uncleared high or medium finding and no uncleared open item: ADMIT (exit 0). Low findings do not count.
+- No uncleared high or medium finding, no uncleared open item, and every step `ok`: ADMIT (exit 0). Low findings do not count. A step that is `skipped` or `failed` caps the verdict at REVIEW (REJECT if V000). When the scanner refuses the candidate (an escaping zip, a symlink, a size bomb), every step gets a V000 finding.
 - Exit 3: bad usage or an unexpected error. No verdict.
 - ADMIT WITH EDITS is never computed. Only a person sets it.
 
