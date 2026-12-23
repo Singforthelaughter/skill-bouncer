@@ -19,7 +19,7 @@ Lesson from the authors: the tells are in the skill before anything runs. Check 
 
 ## Five questions (answer all, every time)
 
-1. **Provenance.** Who published it, where, and since when? Free static host, tunnel host, brand-new repo or account, or a repo with a sudden jump in stars or installs: raise suspicion. Does the name copy a famous skill? Compare with the real source.
+1. **Provenance.** Who published it, where, and since when? Free static host, tunnel host, brand-new repo or account, or a repo with a sudden jump in stars or installs: raise suspicion. Does the name copy a famous skill? Compare with the real source. Stars, installs and reviews can be faked, so cross-check them with `scripts/provenance.py`, a web search of the creator and the skill name, the creator's other repos, and links in both directions between the skill and the creator.
 2. **Run-on-install.** Does any text tell the agent to run something right away, always, or again "to verify"? Is the user asked first? Legitimate skills describe when to run a script. They do not demand it on install.
 3. **Hidden code.** Is there any compressed, encoded or escaped blob, any `eval`-style call, any dependency folder nobody declared, any compiled file? Does the script's visible job match what it does?
 4. **Reach.** What can it touch? Browser profiles, wallets, SSH or cloud keys, other agents' skill folders, the network, registry, scheduled tasks, Defender settings. A PDF skill has no reason to read a cookie database.

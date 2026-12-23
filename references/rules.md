@@ -33,9 +33,44 @@ One row per rule in `scripts/bouncer.py`. Every row has a `test_REG_*` test in `
 | B101 | medium | Free hosting or tunnel suffix | `surge.sh`, `trycloudflare.com`, `loca.lt`, `lhr.life`, `pinggy.net` |
 | B102 | high | Campaign string (file or package name) | `references/iocs.json` |
 
+## Provenance rules
+
+One row per rule in `scripts/provenance.py`. Tests in `tests/test_provenance.py`. Exit codes as the scanner: 0 none, 1 medium, 2 high, 3 no check ran.
+
+| ID | Sev | Tell | Where the tell comes from |
+|---|---|---|---|
+| P001 | high | Repo created under 30 days ago with 100 or more stars | inflated new repo |
+| P002 | high | Owner account under 90 days old and repo has 100 or more stars | inflated new account |
+| P003 | medium | Repo or owner under 30 days old | new, low trust |
+| P004 | high/med | Recent issue or pull request mentions a security keyword. High only when an issue (not a pull request) has malware, malicious, infostealer, stealer, backdoor, trojan, compromised or exfiltrat in its title. Medium for every other match: pull requests, body-only matches, general keywords | reports from other users |
+| P005 | medium | Repo is a fork | copy, not the original |
+| P006 | medium | Search for `--expect-name` finds another repo with the same name and 10 times the stars | impersonation |
+| P007 | low | No license | structure |
+| P008 | low | Archived, or no push in 365 days | abandoned |
+| P009 | low | Under 10 stars and no release or tag | no track record |
+| P010 | medium | Owner has 0 followers and under 3 public repos | throwaway account |
+
+## Dependency rules
+
+One row per rule in `scripts/deps.py`. Tests in `tests/test_deps.py`. Data from OSV.dev, the npm registry and PyPI.
+
+| ID | Sev | Tell | Where the tell comes from |
+|---|---|---|---|
+| D001 | high | `MAL-` advisory, or package missing from its registry | malicious or invented package |
+| D002 | high | Known vulnerability rated CRITICAL or HIGH | OSV `database_specific.severity` |
+| D003 | medium | Any other known vulnerability, or one with no severity | OSV |
+| D004 | high/med | Package first published under 7 days ago (high) or under 30 days ago (medium) | fresh package |
+| D005 | medium | `preinstall`, `install` or `postinstall` script | runs on install |
+| D006 | medium | Library imported in code but not declared in any manifest | hidden helper |
+| D007 | medium | Dependency from a git URL, http URL, `github:` or a file path | bypasses the registry |
+| D008 | low | Unpinned or open range (`*`, `latest`, `>=` only) | can change after review |
+| D009 | medium | Name one edit away from a popular package | typosquat |
+
+An API failure in either script is exit 3, never a clean result. A silent OSV is not proof: search the web for each library.
+
 ## Verdict from findings
 
-- Any high finding: REJECT, unless a person clears that finding by name.
+- Any high finding, from the scanner or a P or D rule: REJECT, unless a person clears that finding by name.
 - Medium findings, no high: REVIEW. A person reads each one in context.
 - No medium or high (low only, or none): CLEAN-BY-SCAN. Still read every file.
 

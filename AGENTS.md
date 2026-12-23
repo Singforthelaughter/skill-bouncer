@@ -6,15 +6,17 @@ Entry file for any agent. Read this, then `SKILL.md`.
 
 - `SKILL.md`: the procedure and contract. Start here.
 - `scripts/bouncer.py`: the scanner. Standard-library Python. Never runs candidate code.
+- `scripts/provenance.py`: creator and repo checks over the GitHub API.
+- `scripts/deps.py`: dependency checks over OSV.dev, npm and PyPI.
 - `references/threat-model.md`: how malicious skills get in, and five questions to ask.
-- `references/rules.md`: every scanner rule, with its severity.
+- `references/rules.md`: every scanner, provenance and dependency rule, with its severity.
 - `references/iocs.json`: known-bad hosts and strings.
 - `references/verdict-template.md`: report format.
-- `tests/test_bouncer.py`: behaviour tests, one `test_REG_*` per attack tell.
+- `tests/test_bouncer.py`, `tests/test_provenance.py`, `tests/test_deps.py`: behaviour tests, one `test_REG_*` per attack tell.
 
 ## Task routing
 
-- Vet a skill: `SKILL.md`, then run `python scripts/bouncer.py <candidate>`.
+- Vet a skill: `SKILL.md`, then run `python scripts/bouncer.py <candidate>`, `python scripts/provenance.py <repo>` and `python scripts/deps.py <candidate>`.
 - Add a rule for a new attack: `SKILL.md`, section Extending.
 - Check the repo itself: `python -m unittest discover -s tests`.
 

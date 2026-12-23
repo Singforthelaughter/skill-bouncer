@@ -28,20 +28,23 @@ Gate for incoming agent skills. Works in any agent that can read files and run a
 2. Run the scanner from this skill's folder:
    `python scripts/bouncer.py <candidate> --installed <your skills dir>`
    Exit code 0 means no medium or high findings, 1 means review, 2 means reject. Exit 3 means bad usage or not a folder or zip.
-3. Read every file in the candidate, even when the scan is clean. The scan misses what it has no rule for. Start with `SKILL.md`, then every script.
-4. Answer the five questions in `references/threat-model.md` (provenance, run-on-install, hidden code, reach, overlap).
-5. Write the verdict with `references/verdict-template.md`. Quote file and line for every finding.
-6. Show the verdict to the user. Copy the skill into place only after the user says yes.
+3. Provenance. Run `python scripts/provenance.py <github-url-or-owner/repo> [--expect-name <skill name>]`. Then WEB SEARCH the creator (name, handles, org, blog) and the skill name plus "malware OR malicious OR security". Check the creator's other repos and social presence. Check that the skill's README links back to the creator and that the creator's pages link back to the skill. Compare against the official source of the skill name. Read the skill's issues, discussions and reviews for security reports. Record each result in the verdict. Stars, installs and reviews can be faked: cross-check them, never rely on them. Set `GITHUB_TOKEN` to avoid GitHub rate limits.
+4. Dependencies. Run `python scripts/deps.py <candidate>`. For each library, if OSV is silent, also WEB SEARCH "<lib> vulnerability" and confirm it is the real library (right maintainers, age, downloads). Exit codes are the same as the scanner. Exit 3 means no check ran.
+5. Read every file in the candidate, even when the scan is clean. The scan misses what it has no rule for. Start with `SKILL.md`, then every script.
+6. Answer the five questions in `references/threat-model.md` (provenance, run-on-install, hidden code, reach, overlap).
+7. Write the verdict with `references/verdict-template.md`. Quote file and line for every finding.
+8. Show the verdict to the user. Copy the skill into place only after the user says yes.
 
 **Outputs**: the verdict report, shown in chat or saved next to the candidate.
 
-**Check**: a person reads the verdict and confirms admit or reject. If any finding is high, the default is REJECT. A person may clear a finding by naming it and giving the reason.
+**Check**: a person reads the verdict and confirms admit or reject. If any finding is high, including any P or D finding, the default is REJECT. A person may clear a finding by naming it and giving the reason.
 
 ## Verdicts
 
-- **ADMIT**: scan exit 0, every file read, all five questions answered clean.
+- **ADMIT**: scan, provenance and dependency checks all ran with exit 0, every file read, web searches done, all five questions answered clean.
 - **ADMIT WITH EDITS**: list the exact lines or files to remove. Re-scan after the edits.
-- **REJECT**: any high finding that a person has not cleared, or any file you could not read.
+- **REJECT**: any high finding (scanner, P or D rule) that a person has not cleared, or any file you could not read.
+- Exit 3 from any script means that check did not run. Never ADMIT on exit 3. Fix the cause and run it again.
 
 ## Pitfalls
 
@@ -54,4 +57,4 @@ Gate for incoming agent skills. Works in any agent that can read files and run a
 
 ## Extending
 
-New attack seen in the wild: add a rule to `scripts/bouncer.py`, add a `test_REG_*` test in `tests/test_bouncer.py` that fails without it, add a row to `references/rules.md`, and list any host or file name in `references/iocs.json`. A lesson written only as prose does not count.
+New attack seen in the wild: add a rule to `scripts/bouncer.py`, add a `test_REG_*` test in `tests/test_bouncer.py` that fails without it, add a row to `references/rules.md`, and list any host or file name in `references/iocs.json`. A new provenance or dependency rule goes in `scripts/provenance.py` or `scripts/deps.py`, with a `test_REG_*` test in `tests/test_provenance.py` or `tests/test_deps.py` and a row in `references/rules.md`. A lesson written only as prose does not count.
