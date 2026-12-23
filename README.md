@@ -10,7 +10,16 @@ Why: on 21 Dec 2026 JFrog found about 10,000 malicious skills pushed to the top 
 python scripts/bouncer.py path/to/candidate-skill-or-zip --installed ~/.claude/skills
 ```
 
-Exit 0: nothing medium or high. Exit 1: review. Exit 2: reject. Exit 3: bad usage, or the target is not a folder or zip. Add `--json` for machine output. Then follow `SKILL.md` (read every file, answer five questions, write the verdict).
+Exit 0: nothing medium or high. Exit 1: review. Exit 2: reject. Exit 3: bad usage, or the target is not a folder or zip. An interrupt (Ctrl-C) exits with the signal's own code, never a verdict. Add `--json` for machine output.
+
+Then check where it came from and what it pulls in:
+
+```
+python scripts/provenance.py https://github.com/owner/repo --expect-name skill-name
+python scripts/deps.py path/to/candidate-skill-or-zip
+```
+
+Both need Python 3.8+ and network access to `api.github.com`, `api.osv.dev`, `registry.npmjs.org` and `pypi.org` (redirects to any other host are refused). `provenance.py` reads the GitHub API (set `GITHUB_TOKEN` to avoid rate limits). `deps.py` reads manifests and asks OSV.dev, npm and PyPI, and prints a "Not checked against OSV" section for anything it could not look up. Both use the same exit codes, and exit 3 means no check ran, including after any unexpected error. A file the scripts could not fully read never reads as clean: B023 and D010 flag it, and a run that resolved nothing but skipped something exits 1 with D011, not 0. Stars, installs and reviews can be faked, so the web-search creator check in `SKILL.md` is still required. Then follow `SKILL.md` (read every file, answer five questions, write the verdict).
 
 ## Install the skill
 
@@ -26,11 +35,14 @@ Copy this folder into your agent's skills directory:
 - `AGENTS.md`: entry file for agents (`CLAUDE.md` and `GEMINI.md` point to it).
 - `SKILL.md`: the procedure and contract. Start here.
 - `scripts/bouncer.py`: the scanner.
+- `scripts/provenance.py`: creator and repo checks over the GitHub API.
+- `scripts/deps.py`: dependency checks over OSV.dev, npm and PyPI.
+- `scripts/_net.py`: shared fetch (host allowlist, safe redirects), output cleaning and the exit-3 guard for the two network scripts.
 - `references/threat-model.md`: how malicious skills get in, and five questions to ask.
-- `references/rules.md`: every scanner rule, with its severity.
+- `references/rules.md`: every scanner, provenance and dependency rule, with its severity.
 - `references/iocs.json`: known-bad hosts and strings.
 - `references/verdict-template.md`: report format.
-- `tests/test_bouncer.py`: behaviour tests, one `test_REG_*` per attack tell.
+- `tests/test_bouncer.py`, `tests/test_provenance.py`, `tests/test_deps.py`, `tests/test_net.py`: behaviour tests, one `test_REG_*` per attack tell.
 
 ## Rules for any agent working in this repo
 
@@ -41,7 +53,7 @@ Copy this folder into your agent's skills directory:
 ## Contribute
 
 1. Branch from `main`. Never commit to `main` directly.
-2. New attack tell: add the rule in `scripts/bouncer.py`. Add a `test_REG_*` test in `tests/test_bouncer.py` that fails without the rule. Add a row in `references/rules.md`. List any new host or file name in `references/iocs.json`. All or none.
+2. New attack tell: add the rule in `scripts/bouncer.py`. Add a `test_REG_*` test in `tests/test_bouncer.py` that fails without the rule. Add a row in `references/rules.md`. Provenance and dependency rules follow the same pattern in `scripts/provenance.py` or `scripts/deps.py` and their test files. List any new host or file name in `references/iocs.json`. All or none.
 3. Run the tests (below). Open a pull request and merge it once the tests pass.
 
 ## Test

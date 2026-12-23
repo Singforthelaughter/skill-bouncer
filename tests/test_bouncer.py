@@ -1,7 +1,7 @@
 """Behaviour tests for scripts/bouncer.py. Fixtures are inert text built in a temp dir; nothing runs.
 Run: python -m unittest discover -s tests
 """
-import io, json, os, sys, tempfile, unittest, zipfile, contextlib
+import io, json, os, sys, tempfile, unittest, unittest.mock, zipfile, contextlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
@@ -155,6 +155,34 @@ class Bouncer(unittest.TestCase):
         rep = json.loads(buf.getvalue())
         high = [f for f in rep["findings"] if f["severity"] == "high" and not f["file"].startswith(("tests/", "references/", "scripts/bouncer.py", ".git"))]
         self.assertEqual(high, [])
+
+    def test_REG_W10_oversized_code_file_is_high_and_oversized_data_is_medium(self):
+        pad = b"x" * 1000
+        d = make({"SKILL.md": GOOD_SKILL, "scripts/big.py": pad, "notes.txt": pad})
+        small = make({"SKILL.md": GOOD_SKILL, "scripts/big.py": b"x", "notes.txt": b"x"})
+        with unittest.mock.patch.object(bouncer, "MAX_FILE", 500):
+            code, r = run(d)
+            small_code, small_r = run(small)
+        sev = {f["file"]: f["severity"] for f in r["findings"] if f["rule"] == "B023"}
+        self.assertEqual(sev, {"scripts/big.py": "high", "notes.txt": "medium"})
+        self.assertEqual(code, 2)
+        self.assertNotIn("B023", rules(small_r))
+
+    def test_REG_I16_file_exactly_at_limit_is_clean_and_one_over_is_flagged(self):
+        with unittest.mock.patch.object(bouncer, "MAX_FILE", 500):
+            at = make({"SKILL.md": GOOD_SKILL, "scripts/a.py": b"x" * 500})
+            over = make({"SKILL.md": GOOD_SKILL, "scripts/a.py": b"x" * 501})
+            _, at_r = run(at)
+            _, over_r = run(over)
+        self.assertNotIn("B023", rules(at_r))
+        self.assertEqual([(f["file"], f["severity"]) for f in over_r["findings"] if f["rule"] == "B023"], [("scripts/a.py", "high")])
+
+    def test_REG_I19_oversized_script_in_extra_languages_is_high(self):
+        names = [f"scripts/a{e}" for e in (".zsh", ".php", ".lua", ".vbs", ".psd1", ".wsf", ".hta", ".jar", ".rb", ".pl", ".bat", ".cmd")]
+        with unittest.mock.patch.object(bouncer, "MAX_FILE", 50):
+            _, r = run(make({"SKILL.md": GOOD_SKILL, **{n: b"x" * 100 for n in names}}))
+        sev = {f["file"]: f["severity"] for f in r["findings"] if f["rule"] == "B023" and f["file"] != "SKILL.md"}
+        self.assertEqual(sev, {n: "high" for n in names})
 
 
 if __name__ == "__main__":
