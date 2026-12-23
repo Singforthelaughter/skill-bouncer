@@ -37,7 +37,7 @@ One row per rule in `scripts/bouncer.py`. Every row has a `test_REG_*` test in `
 
 - Any high finding: REJECT, unless a person clears that finding by name.
 - Medium findings, no high: REVIEW. A person reads each one in context.
-- None: CLEAN-BY-SCAN. Still read every file.
+- No medium or high (low only, or none): CLEAN-BY-SCAN. Still read every file.
 
 ## Limits
 

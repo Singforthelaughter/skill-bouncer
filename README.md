@@ -10,7 +10,7 @@ Why: on 21 Dec 2026 JFrog found about 10,000 malicious skills pushed to the top 
 python scripts/bouncer.py path/to/candidate-skill-or-zip --installed ~/.claude/skills
 ```
 
-Exit 0: nothing medium or high. Exit 1: review. Exit 2: reject. Exit 3: the target is not a folder or zip. Add `--json` for machine output. Then follow `SKILL.md` (read every file, answer five questions, write the verdict).
+Exit 0: nothing medium or high. Exit 1: review. Exit 2: reject. Exit 3: bad usage, or the target is not a folder or zip. Add `--json` for machine output. Then follow `SKILL.md` (read every file, answer five questions, write the verdict).
 
 ## Install the skill
 

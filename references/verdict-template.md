@@ -3,6 +3,7 @@
 - Skill: `<name>`
 - Source: `<url or path>`, found via `<directory / search / friend / agent>`
 - Scanned with: `python scripts/bouncer.py`, exit code `<0|1|2|3>`
+- Exit 3 means no scan ran: fix the invocation and re-scan before any verdict.
 - Files read by a person or agent: `<n of n>`
 - Verdict: ADMIT | ADMIT WITH EDITS | REJECT
 
