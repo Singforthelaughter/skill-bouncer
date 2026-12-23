@@ -625,6 +625,41 @@ class Deps(Base):
         code, r, _ = self.run_deps({"package-lock.json": lock})
         self.assertEqual((code, r["findings"]), (0, []))
 
+    def traversal_titles(self, resolved):
+        lock = json.dumps({"lockfileVersion": 3, "packages": {"node_modules/good": {"version": "1.0.0", "resolved": resolved}}})
+        fake = make_fake(npm={"good": npm_doc(), "evil": npm_doc()})
+        code, r, _ = self.run_deps({"package-lock.json": lock}, fake)
+        return code, [(f["id"], f["severity"], f["title"]) for f in r["findings"] if f["id"] == "D007"]
+
+    def test_REG_W13_dotdot_traversal_in_resolved_is_high(self):
+        for resolved in (
+            "https://registry.npmjs.org/good/-/../../evil/-/evil-1.0.0.tgz",
+            "https://registry.npmjs.org/good/-/./good-1.0.0.tgz",
+            "https://registry.npmjs.org/good/-/..\\..\\evil/-/evil-1.0.0.tgz",
+        ):
+            with self.subTest(resolved=resolved):
+                code, found = self.traversal_titles(resolved)
+                self.assertEqual(found, [("D007", "high", "lock entry resolved path traverses to another package")])
+                self.assertEqual(code, 2)
+
+    def test_REG_W13_percent_encoded_dotdot_is_high(self):
+        for resolved in (
+            "https://registry.npmjs.org/good/-/%2e%2e/%2E%2e/evil/-/evil-1.0.0.tgz",
+            "https://registry.npmjs.org/good/-/%252e%252e/%252e%252e/evil/-/evil-1.0.0.tgz",
+            "https://registry.npmjs.org/good/-/%25252e%25252e/evil/-/evil-1.0.0.tgz",
+        ):
+            with self.subTest(resolved=resolved):
+                code, found = self.traversal_titles(resolved)
+                self.assertEqual(found, [("D007", "high", "lock entry resolved path traverses to another package")])
+                self.assertEqual(code, 2)
+
+    def test_REG_W13_normal_scoped_resolved_url_is_clean(self):
+        lock = json.dumps({"lockfileVersion": 3, "packages": {
+            "node_modules/@s/b": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/@s/b/-/b-1.0.0.tgz"},
+            "node_modules/@t/c": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/@t%2fc/-/c-1.0.0.tgz"}}})
+        code, r, _ = self.run_deps({"package-lock.json": lock})
+        self.assertEqual((code, r["findings"]), (0, []))
+
     def test_REG_I20_link_entry_is_medium_and_outside_the_folder_is_high(self):
         for target, sev, code_expected in (("packages/a", "medium", 1), ("../../escape", "high", 2), ("/etc", "high", 2)):
             with self.subTest(target=target):

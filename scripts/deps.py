@@ -13,7 +13,7 @@ Queries OSV.dev, the npm registry and PyPI. Every declared library goes to OSV b
 even without an exact version. The "Not checked against OSV" section lists what was skipped and why.
 A silent OSV is not proof: search the web for each library too.
 """
-import argparse, codecs, json, os, re, shutil, sys, tempfile, urllib.parse, zipfile
+import argparse, codecs, json, os, posixpath, re, shutil, sys, tempfile, urllib.parse, zipfile
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -113,9 +113,20 @@ def new_lock():
 
 
 def url_package(resolved):
-    if not isinstance(resolved, str) or "/-/" not in resolved:
-        return None
-    return urllib.parse.unquote(urllib.parse.urlsplit(resolved).path.split("/-/")[0].lstrip("/"))
+    if not isinstance(resolved, str):
+        return None, False
+    path = urllib.parse.urlsplit(resolved).path
+    on_registry = resolved.startswith(NPM_REGISTRY)
+    for _ in range(4):
+        if on_registry and any(s == "." or ".." in s or "%2e" in s.lower() or "\\" in s for s in path.split("/")):
+            return None, True
+        decoded = urllib.parse.unquote(path)
+        if decoded == path:
+            break
+        path = decoded
+    if "/-/" not in path:
+        return None, False
+    return posixpath.normpath(path).lstrip("/").split("/-/")[0], False
 
 
 def note_resolved(lock, name, meta, file):
@@ -155,9 +166,10 @@ def parse_lock(text, file, lock, lockdir, real_root):
                 continue
             name = str(meta.get("name") or path_name)
             version = str(meta["version"])
-            url_name = url_package(meta.get("resolved"))
-            if name != path_name or (url_name is not None and url_name != path_name):
-                lock["mismatch"].append({"name": path_name, "evidence": f"{key}: name {name}, resolved {meta.get('resolved') or 'none'}", "file": file})
+            url_name, traversal = url_package(meta.get("resolved"))
+            if traversal or name != path_name or (url_name is not None and url_name != path_name):
+                title = "lock entry resolved path traverses to another package" if traversal else "lock entry resolves to a different package"
+                lock["mismatch"].append({"name": path_name, "title": title, "evidence": f"{key}: name {name}, resolved {meta.get('resolved') or 'none'}", "file": file})
             note_resolved(lock, name, meta, file)
             if NPM_EXACT.match(version):
                 lock["all"].add((name, version))
@@ -623,7 +635,7 @@ def evaluate(g, reg, osv, now):
     for u in g["unread"]:
         add("D010", "high" if u["manifest"] else "medium", f"{u['label']} not read: {u['file']} ({u['reason']})", u["reason"], u["file"])
     for m in g["lock"]["mismatch"]:
-        add("D007", "high", "lock entry resolves to a different package", m["evidence"], m["file"])
+        add("D007", "high", m["title"], m["evidence"], m["file"])
     for k in g["lock"]["links"]:
         if k["outside"]:
             add("D007", "high", "Lockfile link entry points outside the candidate folder", f"{k['name']} -> {k['resolved'] or 'unknown'}", k["file"])
