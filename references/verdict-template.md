@@ -6,7 +6,8 @@
 - Exit 3 means no scan ran: fix the invocation and re-scan before any verdict.
 - Provenance: `python scripts/provenance.py`, exit code `<0|1|2|3>`
 - Dependencies: `python scripts/deps.py`, exit code `<0|1|2|3>`
-- Exit 3 on any check means it did not run: fix and re-run before any verdict.
+- Exit 3 on any check means it did not run: fix and re-run before any verdict. An interrupt (Ctrl-C) is not an exit code of this tool: re-run.
+- B023 (file over 2 MB, partly scanned) or D010 (file not read): read that file by hand and record it.
 - Files read by a person or agent: `<n of n>`
 - Verdict: ADMIT | ADMIT WITH EDITS | REJECT
 

@@ -6,6 +6,7 @@ Exit:   0 = no findings at medium or above (still read it yourself)
         1 = medium findings: review each one
         2 = high findings: REJECT unless a human clears each finding
         3 = bad usage or target is not a folder or zip
+        (an interrupt exits with the signal's own code, never a verdict)
 
 It NEVER executes, imports or installs anything from the candidate. It only reads bytes.
 """
@@ -24,6 +25,7 @@ TEXT_EXT = {".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".js", ".mjs", ".c
 BINARY_MAGIC = [(b"MZ", "Windows PE executable"), (b"\x7fELF", "ELF executable"),
                 (b"\xcf\xfa\xed\xfe", "Mach-O executable"), (b"\xca\xfe\xba\xbe", "Mach-O/Java class"),
                 (b"PK\x03\x04", "nested archive")]
+CODE_EXT = {".js", ".mjs", ".cjs", ".ts", ".jsx", ".tsx", ".py", ".sh", ".bash", ".ps1", ".psm1", ".bat", ".cmd", ".rb", ".pl"}
 EXEC_EXT = {".exe", ".dll", ".scr", ".msi", ".com", ".pif", ".node", ".so", ".dylib", ".jar", ".apk"}
 
 # (id, severity, title, applies-to ("any"|"doc"|"code"), regex)
@@ -141,6 +143,8 @@ def scan_tree(root, installed):
         ext = Path(f).suffix.lower()
         with open(f, "rb") as fh:
             head = fh.read(MAX_FILE)
+        if os.path.getsize(f) > MAX_FILE:
+            out.append(finding("B023", "high" if ext in CODE_EXT else "medium", "File larger than scan limit: only first 2 MB scanned", rel, 0, f"{os.path.getsize(f)} bytes"))
         if ext in EXEC_EXT or any(head.startswith(m) for m, _ in BINARY_MAGIC[:4]):
             what = next((d for m, d in BINARY_MAGIC if head.startswith(m)), "executable extension")
             out.append(finding("B018", "high", f"Compiled binary shipped in skill ({what})", rel, 0, f"sha256={hashlib.sha256(head).hexdigest()[:16]}"))

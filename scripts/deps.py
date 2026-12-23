@@ -6,7 +6,7 @@ Exit:   0 = no medium or high findings (or no declared dependencies and no third
         1 = medium findings: review each one
         2 = high findings: REJECT unless a human clears each finding
         3 = bad usage, unreadable target or manifest, a network failure, or any unexpected error
-            (no check ran; never ADMIT on exit 3)
+            (no check ran; never ADMIT on exit 3). An interrupt exits with the signal's own code, never a verdict.
 
 Reads manifests as text. It NEVER executes, imports or installs anything from the candidate.
 Queries OSV.dev, the npm registry and PyPI. Every declared library goes to OSV by name, so MAL- ids surface
@@ -94,7 +94,12 @@ def parse_package_json(text, file, deps, hooks):
                 hooks.append({"file": file, "hook": h, "command": str(scripts[h])})
 
 
-NPM_EXACT = re.compile(r"^[\^~=v]*(\d+\.\d+\.\d+[\w.+-]*)$")
+NPM_EXACT = re.compile(r"^[=v]*(\d+\.\d+\.\d+[\w.+-]*)$")
+NPM_FLOOR = re.compile(r"\d+(?:\.(?:\d+|[xX*])){0,2}")
+PY_FLOOR = re.compile(r"(?:>=|~=|>|===?)\s*(\d[\w.+!-]*)")
+INCLUDE = re.compile(r"^(?:(?:--requirement|--constraint)(?:=|\s+)|-[rc]\s*)(\S+)")
+NPM_REGISTRY = "https://registry.npmjs.org/"
+INSECURE_SOURCE = re.compile(r"^(git\+|git://|git@|ssh://|http:)", re.I)
 PY_EXACT = re.compile(r"^===?(\d[\w.+!-]*)$")
 NPM_BYPASS = re.compile(
     r"^(git\+|git://|git@|ssh://|github:|gitlab:|bitbucket:|gist:|link:|workspace:|file:|https?:|\.{0,2}/|~/|github\.com/)"
@@ -103,7 +108,13 @@ PY_BYPASS = re.compile(r"^(git\+|git://|git@|ssh://|github:|https?:|file:|\.{0,2
 
 
 def new_lock():
-    return {"all": set(), "top": {}}
+    return {"all": set(), "top": {}, "resolved": [], "skipped": []}
+
+
+def note_resolved(lock, name, meta, file):
+    resolved = meta.get("resolved")
+    if isinstance(resolved, str) and resolved and not resolved.startswith(NPM_REGISTRY):
+        lock["resolved"].append({"name": name, "resolved": resolved, "file": file})
 
 
 def lock_version(meta):
@@ -130,6 +141,7 @@ def parse_lock(text, file, lock):
             path_name = key.rsplit("node_modules/", 1)[1]
             version = str(meta["version"])
             lock["all"].add((str(meta.get("name") or path_name), version))
+            note_resolved(lock, str(meta.get("name") or path_name), meta, file)
             if key == "node_modules/" + path_name:
                 lock["top"][path_name] = version
         return
@@ -142,10 +154,13 @@ def parse_lock(text, file, lock):
             if not isinstance(meta, dict):
                 continue
             real, version = lock_version(meta)
+            note_resolved(lock, real or name, meta, file)
             if NPM_EXACT.match(version):
                 lock["all"].add((real or name, version))
                 if top:
                     lock["top"][name] = version
+            else:
+                lock["skipped"].append({"item": f"{real or name} {version}".strip(), "reason": f"{file}: lock entry version is not exact: not checked"})
             stack.append((meta.get("dependencies"), False))
 
 
@@ -280,66 +295,139 @@ def collect_local(files):
     return local
 
 
+def npm_version(spec):
+    m = NPM_EXACT.match(spec)
+    if m:
+        return m.group(1), False
+    if spec.startswith("<"):
+        return None, False
+    f = NPM_FLOOR.search(spec)
+    if not f:
+        return None, False
+    parts = ["0" if p in ("x", "X", "*") else p for p in f.group(0).split(".")]
+    return ".".join(parts + ["0"] * (3 - len(parts))), True
+
+
+def py_version(spec):
+    m = PY_EXACT.match(spec)
+    if m:
+        return m.group(1), False
+    f = PY_FLOOR.search(spec)
+    floor = f.group(1).rstrip(".") if f else ""
+    return (floor, True) if floor else (None, False)
+
+
+def malformed_alias(name):
+    return not name or (name.startswith("@") and not re.fullmatch(r"@[^/@]+/[^/@]+", name))
+
+
 def resolve(d, lock):
-    r = {**d, "bypass": False, "target": None, "version": None, "unpinned": False}
+    r = {**d, "bypass": False, "target": None, "version": None, "unpinned": False, "range": False, "malformed": False}
     spec, name = d["spec"].strip(), d["name"]
     if d["kind"] == "index-option":
         r["bypass"] = True
     elif d["eco"] == "npm":
         if spec.startswith("npm:"):
             tname, tver = lock_version({"version": spec})
-            m = NPM_EXACT.match(tver)
-            r.update(bypass=True, target=tname, version=m.group(1) if m else None)
+            if malformed_alias(tname):
+                r.update(bypass=True, malformed=True)
+            else:
+                version, rng = npm_version(tver)
+                r.update(bypass=True, target=tname, version=version, range=rng)
         elif NPM_BYPASS.search(spec):
             r["bypass"] = True
         else:
-            m = NPM_EXACT.match(spec)
-            r.update(target=name, version=lock["top"].get(name) or (m.group(1) if m else None),
+            locked = lock["top"].get(name)
+            version, rng = npm_version(spec)
+            r.update(target=name, version=locked or version, range=rng and not locked,
                      unpinned=spec in ("", "*", "latest") or (spec.startswith(">=") and "<" not in spec))
     elif PY_BYPASS.match(spec) or PY_BYPASS.match(name) or name.startswith("."):
         r["bypass"] = True
     else:
-        m = PY_EXACT.match(spec)
-        r.update(target=name, version=m.group(1) if m else None,
+        version, rng = py_version(spec)
+        r.update(target=name, version=version, range=rng,
                  unpinned=spec == "" or (spec.startswith(">=") and "," not in spec and "<" not in spec))
     return r
 
 
+def inside(real, real_root):
+    try:
+        return os.path.commonpath([real, real_root]) == real_root
+    except ValueError:
+        return False
+
+
 def gather(root):
-    deps, hooks, lock, manifests, used, skipped = [], [], new_lock(), [], {}, []
+    deps, hooks, lock, manifests, used, skipped, unread = [], [], new_lock(), [], {}, [], []
+    real_root = os.path.realpath(root)
+    done = set()
     files, over = list_files(root)
     if over:
         skipped.append({"item": f"files beyond the first {bouncer.MAX_FILES}", "reason": "too many files: not read"})
+
+    def load(full, rel, is_manifest):
+        try:
+            size = os.path.getsize(full)
+            if size <= bouncer.MAX_FILE:
+                return read_text(full)
+            reason = f"{size} bytes is over the {bouncer.MAX_FILE} byte read limit: not read"
+        except OSError as e:
+            reason = f"unreadable: {e.strerror or type(e).__name__}"
+        skipped.append({"item": rel, "reason": reason})
+        unread.append({"file": rel, "reason": reason, "manifest": is_manifest})
+        return None
+
+    def read_requirements(full, rel):
+        real = os.path.realpath(full)
+        if real in done:
+            return
+        done.add(real)
+        text = load(full, rel, True)
+        if text is None:
+            return
+        manifests.append(rel)
+        for line in logical_lines(text):
+            parse_requirement(line, rel, deps)
+            m = INCLUDE.match(line.split(" #")[0].strip())
+            if m:
+                follow(full, m.group(1))
+
+    def follow(full, target):
+        cand = os.path.normpath(os.path.join(os.path.dirname(full), target))
+        if "://" in target or not inside(os.path.realpath(cand), real_root) or not os.path.isfile(cand):
+            skipped.append({"item": f"include not followed: {target}", "reason": "outside the candidate folder, a URL or missing: read it by hand"})
+            return
+        read_requirements(cand, os.path.relpath(cand, root).replace(os.sep, "/"))
+
     for full, rel in files:
         base = os.path.basename(rel)
         ext = os.path.splitext(base)[1].lower()
-        is_manifest = base in ("package.json", "package-lock.json", "pyproject.toml") or re.match(r"^requirements.*\.txt$", base)
+        is_req = re.match(r"^requirements.*\.txt$", base)
+        is_manifest = base in ("package.json", "package-lock.json", "pyproject.toml") or is_req
         if not is_manifest and ext not in CODE_EXT:
             continue
-        size = os.path.getsize(full)
-        if size > bouncer.MAX_FILE:
-            skipped.append({"item": rel, "reason": f"{size} bytes is over the {bouncer.MAX_FILE} byte read limit: not read"})
+        if is_req:
+            read_requirements(full, rel)
             continue
-        text = read_text(full)
+        text = load(full, rel, bool(is_manifest))
+        if text is None:
+            continue
         if base == "package.json":
             manifests.append(rel)
             parse_package_json(text, rel, deps, hooks)
         elif base == "package-lock.json":
             manifests.append(rel)
             parse_lock(text, rel, lock)
-        elif re.match(r"^requirements.*\.txt$", base):
-            manifests.append(rel)
-            for line in logical_lines(text):
-                parse_requirement(line, rel, deps)
         elif base == "pyproject.toml":
             manifests.append(rel)
             parse_pyproject(text, rel, deps)
         if ext in CODE_EXT:
             for eco, name in code_imports(text, ext):
                 used.setdefault((eco, name), rel)
+    skipped.extend(lock["skipped"])
     resolved = [resolve(d, lock) for d in deps]
     return {"deps": deps, "resolved": resolved, "hooks": hooks, "lock": lock, "manifests": manifests, "used": used,
-            "local": collect_local(files), "skipped": skipped}
+            "local": collect_local(files), "skipped": skipped, "unread": unread}
 
 
 def registry_info(eco, name, now):
@@ -403,15 +491,17 @@ def osv_lookup(pairs):
     for pair, query, res in zip(pairs, queries, results):
         ids = osv_ids(res)
         token = (res or {}).get("next_page_token")
-        for _ in range(OSV_MAX_PAGES):
-            if not token:
-                break
+        pages = 0
+        while token:
+            if pages >= OSV_MAX_PAGES:
+                raise ApiError("OSV paging did not finish")
             resp = fetch_json(OSV_BATCH, {"queries": [{**query, "page_token": token}]})
-            page = (resp.get("results") or [{}])[0] if isinstance(resp, dict) else None
-            ids += osv_ids(page)
-            token = (page or {}).get("next_page_token")
-        else:
-            raise ApiError("OSV paging did not finish")
+            results = resp.get("results") if isinstance(resp, dict) else None
+            if not isinstance(results, list) or len(results) != 1 or not isinstance(results[0], dict):
+                raise ApiError("OSV returned an unexpected page response")
+            ids += osv_ids(results[0])
+            token = results[0].get("next_page_token")
+            pages += 1
         ids = list(dict.fromkeys(ids))
         if pair[2] is None:
             ids = [i for i in ids if i.startswith("MAL-")]
@@ -438,6 +528,9 @@ def evaluate(g, reg, osv, now):
         label = f"{d['name']} {d['spec']}".strip()
         if d["kind"] == "index-option":
             add("D007", "medium", "Package index or download source overridden", d["spec"], d["file"])
+            continue
+        if d["malformed"]:
+            add("D007", "high", "malformed alias", label, d["file"])
             continue
         if d["bypass"]:
             add("D007", "medium", "Dependency not pinned to a registry version", label, d["file"])
@@ -468,6 +561,15 @@ def evaluate(g, reg, osv, now):
                 add("D002", "high", f"Known {v['severity'].lower()} vulnerability", text, "")
             else:
                 add("D003", "medium", "Known vulnerability", text, "")
+    for u in g["unread"]:
+        if u["manifest"]:
+            add("D010", "high", f"Manifest not read: {u['file']} ({u['reason']})", u["reason"], u["file"])
+        else:
+            add("D010", "medium", f"Code file not read: {u['file']} ({u['reason']})", u["reason"], u["file"])
+    for r in g["lock"]["resolved"]:
+        host = urllib.parse.urlsplit(r["resolved"]).hostname or r["resolved"]
+        sev = "high" if INSECURE_SOURCE.match(r["resolved"]) else "medium"
+        add("D007", sev, "Lockfile package resolved outside the npm registry", f"{r['name']} from {host}", r["file"])
     declared = {(d["eco"], declared_key(d["eco"], d["name"])) for d in g["deps"]}
     declared |= {("npm", n.lower()) for n in g["lock"]["top"]}
     for (eco, name), file in sorted(g["used"].items()):
@@ -489,6 +591,8 @@ def run_checks(g, now):
         if key not in reg:
             reg[key] = registry_info(d["eco"], d["target"], now)
         pairs.add((d["eco"], d["target"], d["version"]))
+        if d["range"]:
+            pairs.add((d["eco"], d["target"], None))
     pairs |= {("npm", n, v) for n, v in g["lock"]["all"]}
     return reg, osv_lookup(sorted(pairs, key=lambda p: (p[0], p[1], p[2] or "")))
 
@@ -501,6 +605,8 @@ def not_checked(g):
             continue
         if d["target"] is None:
             out.append({"item": label, "reason": "not a registry dependency: no registry or OSV lookup is possible"})
+        elif d["range"]:
+            out.append({"item": label, "reason": "range: only the floor version and MAL- advisories were checked"})
         elif d["version"] is None:
             out.append({"item": label, "reason": "no exact version: only MAL- advisories were checked, not known vulnerabilities"})
     return out
@@ -562,7 +668,7 @@ def run(argv):
         root, tmp = resolve_root(a.target)
         g = gather(root)
         third_party = sorted(f"{n} ({f})" for (e, n), f in g["used"].items() if n not in g["local"])
-        if not g["deps"] and not g["lock"]["all"] and not g["hooks"] and not third_party:
+        if not g["deps"] and not g["lock"]["all"] and not g["hooks"] and not third_party and not g["unread"] and not g["lock"]["resolved"]:
             message = NO_DEPS if not g["skipped"] else f"{NO_DEPS} in the files that were read"
             if a.json:
                 print(json.dumps({"message": message, "manifests": g["manifests"], "not_checked": g["skipped"], "findings": []}, indent=2))

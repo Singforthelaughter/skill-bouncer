@@ -10,7 +10,7 @@ Why: on 21 Dec 2026 JFrog found about 10,000 malicious skills pushed to the top 
 python scripts/bouncer.py path/to/candidate-skill-or-zip --installed ~/.claude/skills
 ```
 
-Exit 0: nothing medium or high. Exit 1: review. Exit 2: reject. Exit 3: bad usage, or the target is not a folder or zip. Add `--json` for machine output.
+Exit 0: nothing medium or high. Exit 1: review. Exit 2: reject. Exit 3: bad usage, or the target is not a folder or zip. An interrupt (Ctrl-C) exits with the signal's own code, never a verdict. Add `--json` for machine output.
 
 Then check where it came from and what it pulls in:
 
@@ -19,7 +19,7 @@ python scripts/provenance.py https://github.com/owner/repo --expect-name skill-n
 python scripts/deps.py path/to/candidate-skill-or-zip
 ```
 
-Both need Python 3.8+ and network access to `api.github.com`, `api.osv.dev`, `registry.npmjs.org` and `pypi.org` (redirects to any other host are refused). `provenance.py` reads the GitHub API (set `GITHUB_TOKEN` to avoid rate limits). `deps.py` reads manifests and asks OSV.dev, npm and PyPI, and prints a "Not checked against OSV" section for anything it could not look up. Both use the same exit codes, and exit 3 means no check ran, including after any unexpected error. Stars, installs and reviews can be faked, so the web-search creator check in `SKILL.md` is still required. Then follow `SKILL.md` (read every file, answer five questions, write the verdict).
+Both need Python 3.8+ and network access to `api.github.com`, `api.osv.dev`, `registry.npmjs.org` and `pypi.org` (redirects to any other host are refused). `provenance.py` reads the GitHub API (set `GITHUB_TOKEN` to avoid rate limits). `deps.py` reads manifests and asks OSV.dev, npm and PyPI, and prints a "Not checked against OSV" section for anything it could not look up. Both use the same exit codes, and exit 3 means no check ran, including after any unexpected error. A file the scripts could not fully read never reads as clean: B023 and D010 flag it. Stars, installs and reviews can be faked, so the web-search creator check in `SKILL.md` is still required. Then follow `SKILL.md` (read every file, answer five questions, write the verdict).
 
 ## Install the skill
 

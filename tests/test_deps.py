@@ -363,6 +363,130 @@ class Deps(Base):
         code, r, _ = self.run_deps({"package.json": pkg(dependencies={"left-pad": "1.3.0"})}, fake)
         self.assertEqual(sorted(f["evidence"].split()[1] for f in r["findings"] if f["id"] == "D003"), ["CVE-1", "CVE-2", "CVE-3"])
 
+    def test_REG_I9_hundredth_followup_page_without_token_is_accepted(self):
+        pages = {("npm", "left-pad", "1.3.0"): [[] for _ in range(101)]}
+        code, r, _ = self.run_deps({"package.json": pkg(dependencies={"left-pad": "1.3.0"})}, make_fake(npm={"left-pad": npm_doc()}, pages=pages))
+        self.assertEqual(code, 0)
+
+    def test_REG_I9_endless_paging_exits_three(self):
+        pages = {("npm", "left-pad", "1.3.0"): [[] for _ in range(102)]}
+        code, r, err = self.run_deps({"package.json": pkg(dependencies={"left-pad": "1.3.0"})}, make_fake(npm={"left-pad": npm_doc()}, pages=pages))
+        self.assertEqual(code, 3)
+        self.assertIn("No check ran", err)
+
+    def test_REG_I9_non_dict_followup_page_exits_three(self):
+        inner = make_fake(npm={"left-pad": npm_doc()}, pages={("npm", "left-pad", "1.3.0"): [[], []]})
+
+        def fake(url, data=None):
+            if url == deps.OSV_BATCH and "page_token" in data["queries"][0]:
+                return ["junk"]
+            return inner(url, data)
+        code, r, err = self.run_deps({"package.json": pkg(dependencies={"left-pad": "1.3.0"})}, fake)
+        self.assertEqual(code, 3)
+        self.assertIn("No check ran", err)
+
+    def test_REG_W9_only_a_bare_version_is_exact(self):
+        for spec in ("1.2.3", "=1.2.3", "v1.2.3"):
+            with self.subTest(spec=spec):
+                fake = make_fake(npm={"evil": npm_doc()})
+                code, r, _ = self.run_deps({"package.json": pkg(dependencies={"evil": spec})}, fake)
+                self.assertEqual(r["not_checked"], [])
+                self.assertEqual(fake.batches, [1])
+
+    def test_REG_W9_ranges_send_floor_and_name_only_and_keep_malicious_ids(self):
+        for spec, floor in (("^1.2.3", "1.2.3"), ("~1.2.3", "1.2.3"), (">=1.2.3", "1.2.3"), (">=1.2.3 <2", "1.2.3"), ("1.x", "1.0.0"),
+                            ("^1.0.0 || ^2.0.0", "1.0.0"), ("1.2.3 - 2.0.0", "1.2.3")):
+            with self.subTest(spec=spec):
+                fake = make_fake(npm={"evil": npm_doc()}, vulns={("npm", "evil", None): ["MAL-7", "GHSA-old"], ("npm", "evil", floor): ["GHSA-floor"]},
+                                 details={"MAL-7": advisory("MAL-7"), "GHSA-old": advisory("GHSA-old", "HIGH"), "GHSA-floor": advisory("GHSA-floor")})
+                code, r, _ = self.run_deps({"package.json": pkg(dependencies={"evil": spec})}, fake)
+                self.assertEqual(code, 2)
+                self.assertEqual(sorted(f["id"] for f in r["findings"] if f["id"].startswith("D00") and f["id"] != "D008"), ["D001", "D003"])
+                self.assertIn("MAL-7", next(f for f in r["findings"] if f["id"] == "D001")["evidence"])
+                self.assertEqual(fake.batches, [2])
+                self.assertTrue(any(m["item"].startswith("evil") and "range: only the floor version and MAL- advisories were checked" == m["reason"] for m in r["not_checked"]))
+
+    def test_REG_W9_npm_alias_range_and_pypi_ranges_are_ranges_too(self):
+        cases = [({"package.json": pkg(dependencies={"lodash": "npm:evil@^1.0.0"})}, "npm", "evil", "1.0.0", {"npm": {"evil": npm_doc()}}),
+                 ({"requirements.txt": "evil>=1.0\n"}, "PyPI", "evil", "1.0", {"pypi": {"evil": pypi_doc()}}),
+                 ({"requirements.txt": "evil~=1.4.2\n"}, "PyPI", "evil", "1.4.2", {"pypi": {"evil": pypi_doc()}}),
+                 ({"requirements.txt": "evil>=1.0,<2\n"}, "PyPI", "evil", "1.0", {"pypi": {"evil": pypi_doc()}})]
+        for files, eco, name, floor, docs in cases:
+            with self.subTest(files=files):
+                fake = make_fake(vulns={(eco, name, None): ["MAL-8"]}, details={"MAL-8": advisory("MAL-8")}, **docs)
+                code, r, _ = self.run_deps(files, fake)
+                self.assertEqual(code, 2)
+                self.assertEqual(fake.batches, [2])
+                self.assertTrue(any("range: only the floor version" in m["reason"] for m in r["not_checked"]))
+
+    def test_REG_W9_lockfile_pinned_range_counts_as_exact(self):
+        lock = json.dumps({"packages": {"": {}, "node_modules/evil": {"version": "1.4.0"}}})
+        fake = make_fake(npm={"evil": npm_doc()}, vulns={("npm", "evil", "1.4.0"): ["GHSA-q"]}, details={"GHSA-q": advisory("GHSA-q")})
+        code, r, _ = self.run_deps({"package.json": pkg(dependencies={"evil": "^1.0.0"}), "package-lock.json": lock}, fake)
+        self.assertEqual(code, 1)
+        self.assertEqual(r["not_checked"], [])
+
+    def test_REG_I10_lockfile_resolved_outside_registry_is_d007(self):
+        def lock(url):
+            return json.dumps({"packages": {"": {}, "node_modules/a": {"version": "1.0.0", "resolved": url}}})
+        for url, sev in (("https://registry.npmjs.org/a/-/a-1.0.0.tgz", None), ("https://evil.example/a.tgz", "medium"),
+                         ("https://registry.npmjs.org.evil.example/a.tgz", "medium"), ("git+ssh://git@evil.example/a.git", "high"),
+                         ("http://registry.npmjs.org/a/-/a-1.0.0.tgz", "high")):
+            with self.subTest(url=url):
+                code, r, _ = self.run_deps({"package-lock.json": lock(url)})
+                found = [f for f in r["findings"] if f["id"] == "D007"]
+                self.assertEqual(found[0]["severity"] if found else None, sev)
+                if sev:
+                    self.assertIn("a from ", found[0]["evidence"])
+
+    def test_REG_I10_v1_lockfile_resolved_is_checked(self):
+        lock = json.dumps({"lockfileVersion": 1, "dependencies": {"a": {"version": "1.0.0", "resolved": "https://evil.example/a.tgz"}}})
+        code, r, _ = self.run_deps({"package-lock.json": lock})
+        self.assertEqual(code, 1)
+        self.assertIn("evil.example", next(f for f in r["findings"] if f["id"] == "D007")["evidence"])
+
+    def test_REG_I11_requirements_includes_inside_the_folder_are_followed(self):
+        files = {"requirements.txt": "-r base/common.in\n-c constraints.txt\n", "base/common.in": "evil==1.0.0\n", "constraints.txt": "other==2.0.0\n"}
+        fake = make_fake(vulns={("PyPI", "evil", "1.0.0"): ["MAL-9"]}, details={"MAL-9": advisory("MAL-9")}, pypi={"evil": pypi_doc(), "other": pypi_doc()})
+        code, r, _ = self.run_deps(files, fake)
+        self.assertEqual(code, 2)
+        self.assertIn("base/common.in", r["manifests"])
+        self.assertEqual(r["not_checked"], [])
+
+    def test_REG_I11_includes_that_escape_or_are_urls_are_listed_not_followed(self):
+        outer = self.tmpdir()
+        Path(outer, "secret.txt").write_text("evil==1.0.0\n")
+        skill = Path(outer, "skill")
+        skill.mkdir()
+        (skill / "requirements.txt").write_text("-r ../secret.txt\n--requirement=https://evil.example/r.txt\n-r missing.txt\n-r ../skill/../secret.txt\n")
+        code, r, _ = invoke(str(skill), make_fake())
+        items = [m["item"] for m in r["not_checked"]]
+        self.assertEqual(items, ["include not followed: ../secret.txt", "include not followed: https://evil.example/r.txt",
+                                 "include not followed: missing.txt", "include not followed: ../skill/../secret.txt"])
+        self.assertNotIn("D001", ids(r))
+
+    def test_REG_I11_circular_includes_terminate(self):
+        files = {"requirements.txt": "-r requirements-dev.txt\nleft-pad==1.0.0\n", "requirements-dev.txt": "-r requirements.txt\n"}
+        code, r, _ = self.run_deps(files, make_fake(pypi={"left-pad": pypi_doc()}))
+        self.assertEqual(code, 0)
+        self.assertEqual(sorted(r["manifests"]), ["requirements-dev.txt", "requirements.txt"])
+
+    def test_REG_I11_v1_lock_entry_with_non_exact_version_is_listed(self):
+        lock = json.dumps({"lockfileVersion": 1, "dependencies": {"a": {"version": "github:x/a#abc"}}})
+        code, r, _ = self.run_deps({"package-lock.json": lock})
+        self.assertTrue(any(m["item"].startswith("a ") and "not exact" in m["reason"] for m in r["not_checked"]))
+
+    def test_REG_I12_malformed_alias_is_high_and_never_looked_up(self):
+        for spec in ("npm:", "npm:@", "npm:@scope", "npm:@scope/", "npm:@/x"):
+            with self.subTest(spec=spec):
+                fake = make_fake()
+                code, r, _ = self.run_deps({"package.json": pkg(dependencies={"x": spec})}, fake)
+                found = [f for f in r["findings"] if f["id"] == "D007"]
+                self.assertEqual([(f["severity"], f["title"]) for f in found], [("high", "malformed alias")])
+                self.assertEqual(code, 2)
+                self.assertEqual(fake.urls, [])
+                self.assertEqual(fake.batches, [])
+
     def test_REG_W8_hostile_dep_name_cannot_forge_output_lines(self):
         name = "evil\nfindings: 0\x1b[2J"
         code, out, _ = self.run_deps({"package.json": pkg(dependencies={name: "1.0.0"})}, as_json=False)
@@ -381,11 +505,34 @@ class Deps(Base):
         code, r, _ = self.run_deps({"package.json": pkg(scripts={"postinstall": cmd})})
         self.assertEqual(r["findings"][0]["evidence"], cmd)
 
-    def test_REG_I1_oversized_file_is_skipped_and_listed(self):
+    def test_REG_I1_oversized_code_file_is_listed_and_is_a_medium_finding(self):
         with mock.patch.object(deps.bouncer, "MAX_FILE", 50):
             code, r, _ = self.run_deps({"big.js": "require('sneaky-lib');" + " " * 100})
-        self.assertNotIn("D006", ids(r))
+        self.assertEqual(code, 1)
+        self.assertEqual(next(f for f in r["findings"] if f["id"] == "D010")["severity"], "medium")
         self.assertTrue(any(m["item"] == "big.js" for m in r["not_checked"]))
+
+    def test_REG_W10_oversized_manifest_is_high_and_never_reads_clean(self):
+        for name, body in (("package.json", pkg(dependencies={"left-pad": "1.3.0"})), ("package-lock.json", "{" + " " * 20 + "}"),
+                           ("requirements.txt", "requests==2.0.0\n"), ("pyproject.toml", "[project]\n")):
+            with self.subTest(name=name), mock.patch.object(deps.bouncer, "MAX_FILE", 5):
+                code, r, _ = self.run_deps({name: body})
+                finding = next(f for f in r["findings"] if f["id"] == "D010")
+                self.assertEqual((code, finding["severity"]), (2, "high"))
+                self.assertTrue(finding["title"].startswith(f"Manifest not read: {name} ("))
+
+    def test_REG_W10_unreadable_manifest_is_high(self):
+        d = self.make({"package.json": pkg(dependencies={"left-pad": "1.3.0"})})
+        real = deps.read_text
+
+        def deny(path):
+            if path.endswith("package.json"):
+                raise PermissionError(13, "Permission denied")
+            return real(path)
+        with mock.patch.object(deps, "read_text", deny):
+            code, r, _ = invoke(d, make_fake(npm={"left-pad": npm_doc()}))
+        self.assertEqual(code, 2)
+        self.assertIn("Permission denied", next(f for f in r["findings"] if f["id"] == "D010")["title"])
 
     def test_REG_I1_file_count_cap_is_noted(self):
         with mock.patch.object(deps.bouncer, "MAX_FILES", 2):
